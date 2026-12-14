@@ -1,0 +1,69 @@
+# Methods and the reasons behind them
+
+## Tissue and sections (MS02)
+Tissue is found on the per-pixel ion current **without the matrix ions** (`acquisition.matrix_formula`),
+because bare glass covered in matrix can be as bright as tissue in a plain TIC. Log, light
+smoothing, Otsu threshold; when Otsu leaves holes inside the tissue (a bright and a dim tissue
+compartment, e.g. white vs grey matter), the lower level of a three-class Otsu is used instead.
+A file listed for n sections is split into n: separate pieces are grouped along the slide (cut at
+the widest gaps), touching sections are cut at the emptiest line near each expected boundary.
+Sections are numbered along the axis that separates them, as the image is stored in the file.
+
+## Mass accuracy and peaks (MS02, MS03)
+Known abundant lipids (`reference/calibrants.yaml`) are located on each section's mean spectrum;
+each file's median error is its m/z offset, removed before alignment (recalibration). The spread
+after recalibration sets the alignment window (3 x robust SD, at least 2 ppm) and the annotation
+tolerance. Peaks are picked on section mean spectra (rolling-median baseline, MAD noise, SNR >= 5),
+centred with a log-parabola through the apex, aligned across sections, and kept when found in at
+least 30% of sections. Every kept peak is integrated in every tissue pixel over its window (± FWHM/2
+for profile data). Peaks above background (3 x their off-tissue mean) in < 1% of tissue pixels
+are dropped; matrix ions and their isotopes are set aside.
+
+## Annotation (MS04)
+Sum compositions are generated from class rules with exact formulas (anchor species plus CH2 and
+H2 steps), so no mass is typed by hand. Adducts follow ion-mode rules (e.g. no [M-H]- for choline
+lipids, [M+Cl]- and [M-CH3]- instead). With LIPID MAPS cached, compositions whose formula LIPID MAPS
+does not contain are dropped. Every candidate within tolerance is listed; a peak with more than
+one is marked `*` (ambiguous). Isotopes (13C) and type II overlaps (the M+2 of the species one
+double bond up, ~9 mDa away) are flagged; isotopes never enter the statistics.
+
+## Normalisation (MS05)
+Per-pixel TIC without matrix ions, scaled to its median. TIC is the common choice but is
+compositional: if abundant lipids rise, everything else appears to fall a little. MS08 therefore
+also reports fold changes under RMS and median normalisation (`log2fc_rms`, `log2fc_median`).
+
+## Spatial structure (MS06)
+Moran's I on an 8-nearest-pixel graph within each section measures whether a lipid forms a
+pattern. NMF (seeded from correlation clusters; k by the elbow of the reconstruction error)
+gives tissue components. Territories are Leiden clusters of the NMF activities after each pixel is
+averaged with its nearest neighbours, learned on **control pixels only** so that a territory is
+never defined by the change being tested, then transferred to all pixels by nearest neighbours.
+Clusters whose mean profiles differ by < 0.4 log2 in 95% of peaks are merged (they are one
+compartment split by noise). A territory whose share of tissue differs more than twofold between
+groups is flagged: comparing groups inside it partly compares different tissue.
+
+## Regions (MS07)
+Whole section (edge pixels removed), each territory, and for mouse brain optionally Allen CCF
+regions: each section is registered to coronal atlas slices (affine search over AP levels and
+starting rotations, then B-spline) using a white-matter lipid image as the guide; sections with a
+Dice overlap < 0.8 between tissue and warped atlas keep only whole-section and territory regions.
+
+## Group comparison (MS08)
+Per region, each section's pixels are averaged to **one value per section and peak** (sections of
+one animal averaged when `design.replicate_column` is set), then log2 transformed (a pseudocount
+of half the smallest positive value only for peaks with zeros).
+* **Paired** when every slide carries one section of each group: differences within slides cancel
+  slide-level effects (coating, instrument drift, staining). Test: empirical-Bayes moderated paired
+  t (limma's variance shrinkage, which steadies tests with few pairs), with the plain paired t,
+  Wilcoxon signed-rank and sign test reported beside it.
+* **Unpaired** otherwise: moderated two-group t, Welch t and Mann-Whitney reported.
+* The moderated test needs a variance prior estimated from many features; with fewer than 20
+  non-isotope peaks the plain t-test is used.
+* Benjamini-Hochberg within each mode and region over annotated or spatially structured peaks
+  (`differential.peak_family`); q < 0.05 is significant. |log2FC| >= 0.2 is flagged, not filtered.
+* Lipid classes: the named species of each class (ambiguous across classes left out) are summed
+  per section and region and tested the same way; ratios between classes likewise.
+
+## What the code bank does not do
+No pixel-level tests between groups (pixels are not replicates), no batch correction of
+intensities (pair by slide instead), no other MSI toolkits. See `manifest/tools.yaml`.
