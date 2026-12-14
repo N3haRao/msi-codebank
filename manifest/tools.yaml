@@ -1,0 +1,82 @@
+# What the spatial lipidomics code bank does, for people and for the copilot.
+# The copilot may change PARAMETERS (config/default_params.yaml) but never the methods.
+code_bank: msi-codebank
+version: 0.1.0
+data_type: spatial_lipidomics
+description: >
+  MALDI mass spectrometry imaging (imzML) of tissue sections, any tissue, any number of sections
+  per slide: tissue detection and section splitting, mass accuracy and recalibration, peak picking
+  and alignment, lipid annotation, normalisation, spatial structure (Moran's I, NMF, territories),
+  regions (territories, or Allen mouse brain atlas regions for brain), and group comparison with
+  sections (or animals) as replicates, paired by slide when the design allows.
+entry_point: scripts/run_msi.py
+defaults_file: config/default_params.yaml
+tests: tests/
+install: install/install_msi.sh
+environment: "$COPILOT_HOME/envs/msi (Python venv, requirements.txt)"
+command_examples:
+  - 'python scripts/run_msi.py --config params.yaml'
+  - 'python scripts/run_msi.py --sample_sheet sheet.csv --set "modes={negative: {polarity: negative, analyte: lipid}}" --set design.control=WT'
+  - 'python scripts/run_msi.py --resume runs/<run_id> --from MS06_spatial --set spatial.merge_log2=0.3'
+  - 'python scripts/make_synthetic.py --out synthetic_msi   # a small test dataset with planted effects'
+steps:
+  - {id: 1, name: MS01_validate_inputs, critical: true, description: "Sample sheet, imzML files (spectra, profile/centroid, m/z range, pixel size, polarity), design: groups, pairing, replicates"}
+  - {id: 2, name: MS02_tissue_qc, critical: true, description: "Tissue mask, n sections per file numbered along the slide, mean spectra, calibrant mass error and per-file offset"}
+  - {id: 3, name: MS03_peaks, critical: true, description: "Peaks per section, recalibration, alignment, consensus, per-pixel integration; matrix ions set aside"}
+  - {id: 4, name: MS04_annotate, critical: true, description: "Lipid sum compositions and adducts within the measured tolerance; isotopes, ambiguity, type II overlap"}
+  - {id: 5, name: MS05_normalize, critical: true, description: "Per-pixel TIC (without matrix ions), RMS and median size factors"}
+  - {id: 6, name: MS06_spatial, critical: true, description: "Moran's I per peak, NMF components, Leiden territories learned on control pixels"}
+  - {id: 7, name: MS07_regions, critical: true, description: "Regions to compare in: whole section, territories, Allen atlas regions (brain extras)"}
+  - {id: 8, name: MS08_differential, critical: true, description: "Per region: section means, log2, moderated paired or unpaired t-test, BH FDR; lipid classes and ratios"}
+  - {id: 9, name: MS09_figures, critical: false, description: "Volcano, ion images, class plots, region heatmap; tables and ion images for the website"}
+  - {id: 10, name: MS10_report, critical: false, description: "methods.md, run_summary.json, provenance.json"}
+methods:
+  allowed:
+    tissue_detection:   {method: "Otsu threshold on log ion current without matrix ions (lower multi-Otsu level when Otsu leaves holes inside tissue); morphological clean-up", packages: [scikit-image, scipy]}
+    section_splitting:  {method: "Connected pieces grouped along the slide axis into the number of sections the sheet lists; emptiest-line cuts for touching sections; manual cuts allowed", packages: [scikit-image]}
+    mass_accuracy:      {method: "Known abundant lipids per polarity (reference/calibrants.yaml) found on section mean spectra; per-file median ppm offset; tolerance = 3 x robust SD", packages: [numpy]}
+    peak_picking:       {method: "Mean spectrum per section, rolling-median baseline and MAD noise, SNR threshold, log-parabola centroids; greedy ppm alignment; consensus in a share of sections", packages: [scipy]}
+    annotation:         {method: "Exact-formula lipid class rules (reference/lipid_classes.yaml) with adduct rules, LIPID MAPS formula filter when cached, second pass on LIPID MAPS / SwissLipids; isotope and type II flags", packages: [pandas]}
+    normalisation:      {method: "TIC without matrix ions (statistics); RMS and median as checks", packages: [numpy]}
+    spatial:            {method: "Moran's I on k-nearest-pixel graphs; seeded NMF; Leiden on spatially smoothed NMF activities of control pixels, noise-split clusters merged, kNN label transfer", packages: [scikit-learn, leidenalg, igraph]}
+    atlas_regions:      {method: "Allen CCF coronal slice search, affine then B-spline registration to a white-matter lipid guide image (SimpleITK); Dice QC", packages: [SimpleITK, brainglobe-atlasapi]}
+    group_comparison:   {method: "One value per section (or animal) per region; log2; empirical-Bayes moderated paired t (pairs = slides) or moderated two-group t (limma-style variance shrinkage; plain t with < 20 features); Benjamini-Hochberg", packages: [scipy, statsmodels]}
+  not_allowed:
+    - {name: pixels as replicates, detect: ["ttest_ind(pixels", "pixel-level t-test", "per-pixel test between groups"], instead: "MS08: one value per section (or animal), sections are the replicates"}
+    - {name: other MSI toolkits, detect: [Cardinal, MALDIquant, "rMSI", SCiLS, "msiPL", "pyM2aia", "m2aia"], instead: "the msi code bank steps (they implement the same ideas with fixed, tested methods)"}
+    - {name: territories defined with case pixels, detect: ["train on all groups", "cluster case and control together"], instead: "MS06 learns territories on control pixels and transfers them"}
+    - {name: batch correction of intensities, detect: [ComBat, combat, harmony, scanorama], instead: "pair by slide (design.pair_by) or keep slide differences in the noise"}
+parameters:
+  run_name:                         {type: string, default: msi}
+  sample_sheet:                     {type: path, required: true, description: "CSV, one row per section: sample_id, group, imzml_<mode> (+ section, slide, ...)"}
+  data_dir:                         {type: path, default: null, description: "imzML paths are relative to this (default: the sheet's folder)"}
+  modes:                            {type: map, default: {negative: {polarity: negative, analyte: lipid}}, description: "one entry per acquisition; key matches imzml_<key> in the sheet"}
+  tissue_type:                      {type: enum, values: [brain, other], default: other, description: "brain switches on the brain extras (atlas regions, published brain lipidome evidence)"}
+  design.control:                   {type: string, default: null}
+  design.case:                      {type: string, default: null}
+  design.pair_by:                   {type: string, default: auto, description: "auto | slide | none | a sheet column"}
+  design.replicate_column:          {type: string, default: null, description: "sheet column naming the animal when it has several sections"}
+  acquisition.pixel_size_um:        {type: number, default: null}
+  acquisition.matrix_formula:       {type: string, default: null, description: "DAN C10H10N2, DHB C7H6O4, CHCA C10H7NO3, 9-AA C13H10N2, norharmane C11H8N2"}
+  tissue.split_axis:                {type: enum, values: [auto, rows, cols], default: auto}
+  tissue.manual_cuts:               {type: map, default: {}}
+  peaks.snr:                        {type: number, default: 5}
+  peaks.min_section_fraction:       {type: number, default: 0.3}
+  peaks.min_pixel_fraction:         {type: number, default: 0.01}
+  annotation.ppm_tolerance:         {type: number, default: null}
+  annotation.adducts:               {type: map}
+  normalization.for_stats:          {type: enum, values: [tic, rms, median, none], default: tic}
+  spatial.nmf_k:                    {type: "auto | integer", default: auto}
+  spatial.merge_log2:               {type: number, default: 0.4}
+  regions.method:                   {type: enum, values: [auto, whole, territories, atlas], default: auto}
+  regions.atlas_regions:            {type: map}
+  differential.fdr_alpha:           {type: number, default: 0.05}
+  differential.min_replicates:      {type: integer, default: 3}
+  differential.peak_family:         {type: enum, values: [annotated_or_structured, all], default: annotated_or_structured}
+  differential.ratios:              {type: list, default: [], description: "[{name: PC/PE, num: [PC], den: [PE]}]"}
+outputs:
+  run_summary: run_summary.json
+  methods: MS10_report/methods.md
+  tables: ["MS09_figures/<mode>/tables/peaks_whole.csv", "MS09_figures/<mode>/tables/peaks_all_regions.csv", "MS09_figures/<mode>/tables/classes.csv", "MS09_figures/<mode>/tables/sections.csv"]
+  figures: ["MS02_tissue_qc/<mode>/figures/sections_<file>.png", "MS06_spatial/<mode>/figures/territories.png", "MS09_figures/<mode>/figures/*.png"]
+  ion_images: "MS09_figures/<mode>/ion_images.npz (x, y, section, sections, groups, peaks, labels, mz, scale_max, values uint8)"
