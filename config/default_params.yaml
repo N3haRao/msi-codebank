@@ -1,0 +1,178 @@
+# Default parameters of the spatial lipidomics (MALDI-MSI) code bank.
+# A run uses: these defaults < the run's config file (--config) < --set key=value on the command line.
+# The run folder keeps the merged result as params.yaml, so every run says exactly what it used.
+
+run_name: msi
+sample_sheet: null          # CSV, one row per tissue section (see docs/SAMPLE_SHEET.md)
+data_dir: null              # imzML paths in the sheet are relative to this (default: the sheet's folder)
+cache_dir: null             # LIPID MAPS / SwissLipids / atlas downloads (default: $COPILOT_HOME/cache/msi)
+
+# One entry per acquisition (ion mode / analyte). The sheet has a column imzml_<name> for each.
+# polarity: negative | positive. analyte: lipid | metabolite (metabolite adds the small-molecule list).
+modes:
+  negative: {polarity: negative, analyte: lipid}
+
+design:
+  group_column: group        # the sheet column with the condition
+  control: null              # null = the first group in alphabetical order
+  case: null                 # null = the other group (exactly two groups are compared)
+  # How sections are matched: auto = by slide when every slide carries one section of each group
+  # (the comparison is then paired, which removes slide-to-slide differences), otherwise unpaired.
+  # slide | none | <any sheet column> force a choice.
+  pair_by: auto
+  # Several sections from one animal: list the column that names the animal, and sections are
+  # averaged per animal before testing (the animal is the replicate, never the section).
+  replicate_column: null
+
+acquisition:
+  pixel_size_um: null        # null = from the imzML header; else a number (used for scale bars and areas)
+  # Matrix compound, for removing its ions from the tissue signal and flagging them.
+  # DAN C10H10N2 | DHB C7H6O4 | CHCA C10H7NO3 | 9-AA C13H10N2 | norharmane C11H8N2 | null (none)
+  matrix_formula: null
+
+tissue:
+  signal: nonmatrix_tic      # nonmatrix_tic | tic: the per-pixel signal used to find tissue
+  threshold_method: auto     # auto | otsu | multiotsu | triangle
+  smooth_sigma_px: 1.0
+  min_object_px: 50
+  close_radius_px: 2
+  erode_edge_px: 1           # pixels peeled off each section's edge for statistics
+  split_axis: auto           # auto | rows | cols: how several sections in one file are arranged
+  # Sections in one file are numbered 1..n along split_axis (top to bottom, or left to right).
+  # When the automatic split is wrong for a file: {file name: [cut index, ...]} along split_axis.
+  manual_cuts: {}
+
+qc:
+  calibrant_search_ppm: 50
+  calibrant_min_snr: 10
+  ppm_floor: 2               # smallest tolerance ever suggested
+  bin_ppm: 2.0               # mean-spectrum grid for processed (non-continuous) imzML
+  max_pixels_meanspec: 20000 # pixels per section used for its mean spectrum (random subset)
+  min_section_pixels: 100    # a section smaller than this is reported and left out
+  n_resolution_spectra: 20
+
+peaks:
+  snr: 5
+  noise_window: 401
+  smooth_bins: 0
+  mz_min: null
+  mz_max: null
+  recalibrate: true          # shift each file by its own median calibrant error
+  align_ppm: null            # null = 3 x the calibrant spread (at least qc.ppm_floor)
+  min_section_fraction: 0.3  # a peak must be picked in at least this share of sections
+  min_pixel_fraction: 0.01   # ... and be above background in at least this share of tissue pixels
+  window: fwhm               # fwhm = integrate +-window_fwhm_factor x FWHM/2; ppm = +-window_ppm
+  window_fwhm_factor: 1.0
+  window_ppm: 10
+  max_peaks: 3000            # the strongest ones, if more pass
+
+annotation:
+  ppm_tolerance: null        # null = from the calibrant spread (MS02)
+  ppm_fallback: 5
+  lipidmaps_filter: true     # keep class-rule compositions only if LIPID MAPS has the formula (when cached)
+  second_pass: true          # unnamed peaks: all of LIPID MAPS / SwissLipids (when cached)
+  metabolite_db: curated     # curated | hmdb (when cached)
+  max_candidates_reported: 5
+  adducts:
+    negative: ["[M-H]-"]
+    positive: ["[M+H]+", "[M+Na]+", "[M+K]+"]
+    class_specific:
+      negative:
+        GM1: ["[M-2H]2-"]
+        GM2: ["[M-2H]2-"]
+        GM3: ["[M-2H]2-"]
+        GD1: ["[M-2H]2-"]
+        GD2: ["[M-2H]2-"]
+        GD3: ["[M-2H]2-"]
+        GT1: ["[M-2H]2-"]
+        CL: ["[M-2H]2-"]
+        PC: ["[M+Cl]-", "[M-CH3]-"]
+        SM: ["[M+Cl]-", "[M-CH3]-"]
+        LPC: ["[M+Cl]-", "[M-CH3]-"]
+        LSM: ["[M+Cl]-", "[M-CH3]-"]
+      positive:
+        CE: ["[M+Na]+", "[M+NH4]+"]
+    excluded:
+      negative:
+        PC: ["[M-H]-"]
+        SM: ["[M-H]-"]
+        LPC: ["[M-H]-"]
+        LSM: ["[M-H]-"]
+        CAR: ["[M-H]-"]
+        TG: ["[M-H]-"]
+        CE: ["[M-H]-"]
+      positive:
+        SHexCer: ["[M+H]+", "[M+Na]+", "[M+K]+"]
+  # Brain extras: score names against published mouse-brain lipidomes (reference/lamanno2026).
+  # auto = on when design.tissue is brain.
+  brain_evidence: auto
+  brain_molar_fraction: 0.8
+
+# Tissue type, for the brain extras (atlas regions, brain evidence). brain | other
+tissue_type: other
+species: mouse
+
+normalization:
+  for_stats: tic             # tic | rms | median | none: what MS08 tests on
+  methods: [tic, rms, median]
+
+spatial:
+  max_pixels: 30000          # pixels sampled across all sections for Moran's I / NMF / clustering
+  morans_k: 8                # neighbours for Moran's I
+  morans_min: 0.1            # a peak with Moran's I above this counts as spatially structured
+  nmf_k: auto                # auto (4..10 by reconstruction error) or a number
+  nmf_k_range: [4, 10]
+  nmf_max_iter: 1000
+  territories: true          # cluster pixels on NMF activities into tissue territories (Leiden)
+  smooth_neighbours: 8       # NMF activities averaged with this many nearest pixels before clustering (0 = off)
+  leiden_resolution: 0.4
+  merge_log2: 0.4            # merge territories whose mean profiles differ by less than this (log2, 95th pct of peaks)
+  k_nn: 15
+  min_territory_fraction: 0.02
+
+regions:
+  # Where MS08 compares groups:
+  #   whole        whole sections only
+  #   territories  whole sections + each MS06 territory
+  #   atlas        whole sections + Allen mouse brain regions (brain extras; needs the atlas cached)
+  #   auto         atlas when tissue_type is brain and the atlas is cached, else territories
+  method: auto
+  atlas_source: brainglobe
+  atlas_name: allen_mouse_25um
+  bregma_ccf_ap_mm: 5.40
+  ap_search_bregma_mm: [-1.30, -2.50]
+  ap_step_mm: 0.10
+  try_rotations_deg: [0, 90, 180, 270]
+  bspline_grid_mm: 1.0
+  bspline_iterations: 100
+  min_dice: 0.80
+  atlas_regions:
+    white_matter: ["fiber tracts"]
+    cortex: ["Isocortex"]
+    hippocampus: ["HPF"]
+    thalamus: ["TH"]
+    striatum: ["STR"]
+    cerebellum: ["CB"]
+
+differential:
+  min_pixels_per_unit: 20    # a section/region with fewer pixels is left out
+  min_replicates: 3          # per group (unpaired) or pairs (paired)
+  moderated: true            # empirical-Bayes moderated t (limma's method) for single peaks
+  fdr_alpha: 0.05
+  large_effect_log2fc: 0.2   # flagged next to q, not a filter
+  # Peaks in the main FDR family: annotated_or_structured = annotated (not isotopes) or with
+  # spatial structure (MS06); all = every non-isotope peak.
+  peak_family: annotated_or_structured
+  classes: true              # sum of species per lipid class, tested the same way
+  # Ratios between classes, within each section and region (TIC and coating cancel).
+  ratios: []                 # e.g. [{name: "PC/PE", num: [PC], den: [PE]}]
+
+figures:
+  n_ion_images: 12           # top hits shown as ion images
+  export_ion_images: 60      # peaks whose images are written for the website viewer (8-bit, all sections)
+  dpi: 150
+
+runtime:
+  spectra_chunk: 2000
+  log_memory_every: 20000
+  seed: 0
