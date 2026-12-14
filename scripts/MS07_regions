@@ -1,0 +1,156 @@
+"""MS07: the regions MS08 compares groups in.
+
+Always: the whole section (edge pixels left out, tissue.erode_edge_px).
+territories (default for any tissue): each MS06 territory.
+atlas (brain extras, mouse): each section is registered to the Allen mouse brain atlas (CCF)
+  and pixels get the atlas regions listed in regions.atlas_regions (all sub-structures
+  included). The guide image is the strongest white-matter lipid (a sulfatide, else HexCer),
+  else the NMF component with the most spatial structure. Sections whose atlas fit overlaps
+  the tissue with Dice < regions.min_dice keep only whole-section and territory regions.
+  Needs the atlas cached (scripts/setup_references.py --atlas) and SimpleITK.
+
+Writes per mode: regions.csv.gz (pixel -> whole / territory / atlas region), regions.json
+(the list of regions with pixel counts per section), registration.csv, figures.
+"""
+from __future__ import annotations
+
+import numpy as np
+import pandas as pd
+
+from msicb import figs, pixels, register
+from msicb.figs import plt
+from msicb.run import step_main
+
+
+def method_for(run, log) -> str:
+    m = run.get("regions.method", "auto")
+    if m != "auto":
+        return m
+    if str(run.get("tissue_type", "other")).lower() == "brain":
+        src = run.get("regions.atlas_source", "brainglobe")
+        cached = (run.cache_root / "atlas").exists() if src == "brainglobe" else True
+        if cached:
+            return "atlas"
+        log.info("tissue_type is brain but no atlas is cached: using territories "
+                 "(scripts/setup_references.py --atlas to enable atlas regions)")
+    return "territories"
+
+
+def guide_values(run, m, a_X, var_names, ann, px):
+    order = [("SHexCer", "sulfatide"), ("HexCer", "HexCer")]
+    for cls, name in order:
+        cand = ann[(ann["lipid_class"] == cls) & ~ann["is_isotope"]]
+        if len(cand):
+            pid = cand["median_height"].astype(float).idxmax()
+            return a_X[:, list(var_names).index(pid)], f"{ann.loc[pid, 'label']} ({name})"
+    nm = [c for c in px.columns if c.startswith("NMF")]
+    return px[nm[0]].to_numpy(), nm[0]
+
+
+def main():
+    run = step_main("MS07_regions", __doc__)
+    log = run.log
+    R = run.get("regions") or {}
+    design = run.read_json(run.prev("MS01_validate_inputs", "design.json"))
+    method = method_for(run, log)
+    log.info(f"region method: {method}")
+    summary = {"method": method}
+    atlas = None
+    if method == "atlas":
+        cfg = {"registration": {"atlas_source": R.get("atlas_source", "brainglobe"), "atlas_name": R.get("atlas_name")}}
+
+        class _Ctx:  # register.load_atlas reads ctx.get / cache_root / config_path
+            cache_root = run.cache_root
+            config_path = run.config_path
+
+            def get(self, k, d=None):
+                cur = cfg
+                for p in k.split("."):
+                    cur = cur.get(p, {}) if isinstance(cur, dict) else {}
+                return cur or d
+        atlas = register.load_atlas(_Ctx(), log)
+        if atlas is None:
+            log.warning("atlas could not be loaded: using territories instead")
+            method = summary["method"] = "territories"
+    for m in run.modes:
+        sp_dir = run.prev("MS06_spatial", m)
+        if not (sp_dir / "pixels.csv.gz").exists():
+            continue
+        out = run.step_dir(None, m)
+        px = pd.read_csv(sp_dir / "pixels.csv.gz", index_col=0)
+        px["core"] = px["core"].astype(str) == "True"
+        reg = pd.DataFrame({"sample_id": px["sample_id"], "whole": px["core"]}, index=px.index)
+        regions = [{"name": "whole", "kind": "whole", "label": "Whole section"}]
+        if "territory" in px and method in ("territories", "atlas"):
+            reg["territory"] = np.where(px["core"], px["territory"], "")
+            for t in sorted(px["territory"].unique(), key=lambda t: int(t[1:])):
+                regions.append({"name": t, "kind": "territory", "label": f"Territory {t}"})
+        reg_rows = []
+        if method == "atlas":
+            import anndata as ad
+            a = ad.read_h5ad(run.prev("MS05_normalize", m, "matrix_norm.h5ad"))
+            ann = pd.read_csv(run.prev("MS04_annotate", m, "annotations.csv"), index_col=0, keep_default_na=False)
+            ann["is_isotope"] = ann["is_isotope"].astype(str) == "True"
+            vals, gname = guide_values(run, m, np.asarray(a.X), a.var_names, ann, px.loc[a.obs_names] if set(a.obs_names) <= set(px.index) else px)
+            log.info(f"[{m}] guide image: {gname}")
+            px_um = float((design.get("pixel_size_um") or {}).get(m) or 50)
+            res = atlas.res
+            b0 = float(R.get("bregma_ccf_ap_mm", 5.40))
+            lo_b, hi_b = R.get("ap_search_bregma_mm", [-1.3, -2.5])
+            step = float(R.get("ap_step_mm", 0.1))
+            bvals = np.arange(min(lo_b, hi_b), max(lo_b, hi_b) + 1e-9, step)
+            ap_idx = sorted({int(round((b0 - b) * 1000 / res)) for b in bvals})
+            groups = {k: atlas.ids_under(v) for k, v in (R.get("atlas_regions") or {}).items()}
+            reg["atlas"] = ""
+            obs = a.obs
+            for sid in obs["sample_id"].unique():
+                sel = (obs["sample_id"] == sid).to_numpy()
+                img = pixels.section_image(obs, np.log1p(vals), sid, pad=2)
+                tissue = np.isfinite(img)
+                guide = np.nan_to_num(img)
+                r = register.register_section(guide, tissue, atlas, ap_idx, list(R.get("try_rotations_deg", [0, 90, 180, 270])),
+                                              px_um, float(R.get("bspline_grid_mm", 1.0)), int(R.get("bspline_iterations", 100)), log)
+                ok = r.get("ok") and r["dice"] >= float(R.get("min_dice", 0.8))
+                reg_rows.append({"sample_id": sid, "ok": bool(ok), "dice": r.get("dice"), "ap_index": r.get("ap_index"),
+                                 "rotation": r.get("rotation"), "bspline": r.get("bspline_used"),
+                                 "scale_section_vs_atlas": r.get("scale_section_vs_atlas")})
+                log.info(f"[{m}] {sid}: Dice {r.get('dice', float('nan')):.2f}" + ("" if ok else " (below regions.min_dice: atlas regions not used)"))
+                if not ok:
+                    continue
+                labs = r["labels"]
+                x, y = obs["x"].to_numpy()[sel], obs["y"].to_numpy()[sel]
+                lab_px = labs[y - y.min() + 2, x - x.min() + 2].astype(np.int64)
+                names = np.array([""] * len(lab_px), dtype=object)
+                for gname_, ids in groups.items():
+                    hit = np.isin(lab_px, list(ids)) & (names == "")
+                    names[hit] = gname_
+                idx = obs.index[sel]
+                common = reg.index.intersection(idx)
+                reg.loc[common, "atlas"] = pd.Series(names, index=idx).loc[common].where(reg.loc[common, "whole"], "")
+                fig, ax = plt.subplots(figsize=(3, 3))
+                ax.imshow(guide, cmap="Greys_r")
+                ax.contour(labs > 0, levels=[0.5], colors=[figs.OKABE_ITO[1]], linewidths=0.8)
+                for k_, ids in enumerate(groups.values()):
+                    ax.contour(np.isin(labs, list(ids)), levels=[0.5], colors=[figs.OKABE_ITO[(k_ + 2) % 8]], linewidths=0.6)
+                ax.set_title(f"{sid}: Dice {r['dice']:.2f}", fontsize=7)
+                figs.image_axes(ax)
+                figs.save(fig, out / "figures" / f"registration_{sid}.png")
+            for gname_ in groups:
+                if (reg["atlas"] == gname_).any():
+                    regions.append({"name": gname_, "kind": "atlas", "label": gname_.replace("_", " ")})
+            pd.DataFrame(reg_rows).to_csv(out / "registration.csv", index=False)
+        # pixel counts per region and section
+        for rg in regions:
+            col = {"whole": "whole", "territory": "territory", "atlas": "atlas"}[rg["kind"]]
+            sel = reg[col] if rg["kind"] == "whole" else reg[col] == rg["name"]
+            rg["pixels_per_section"] = reg[sel].groupby("sample_id").size().to_dict()
+        reg.to_csv(out / "regions.csv.gz", index_label="pixel")
+        run.write_json({"method": method, "regions": regions}, out / "regions.json")
+        log.info(f"[{m}] {len(regions)} regions: {', '.join(r['name'] for r in regions)}")
+        summary[m] = {"regions": len(regions), "registered_ok": int(sum(r["ok"] for r in reg_rows)) if reg_rows else None}
+    run.write_json(summary, run.step_dir() / "summary.json")
+    run.provenance({"regions": R, "method": method})
+
+
+if __name__ == "__main__":
+    main()
