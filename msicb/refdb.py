@@ -136,7 +136,10 @@ def swisslipids_to_table(path: Path, log) -> pd.DataFrame:
     import re
     cols = ["Lipid ID", "Level", "Name", "Abbreviation*", "Formula (pH7.3)", "Charge (pH7.3)",
             "Exact Mass (neutral form)", "LIPID MAPS"]
-    d = pd.read_csv(path, sep="\t", usecols=cols, dtype=str, encoding="latin-1", quoting=3)
+    with open(path, "rb") as fh:
+        gz = fh.read(2) == b"\x1f\x8b"        # the server sends gzip whatever the file is called
+    d = pd.read_csv(path, sep="\t", usecols=cols, dtype=str, encoding="latin-1", quoting=3,
+                    compression="gzip" if gz else None)
     d = d[d["Level"] == "Species"].dropna(subset=["Formula (pH7.3)"])
     rows = []
     for _, r in d.iterrows():
