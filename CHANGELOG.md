@@ -1,5 +1,44 @@
 # Changelog
 
+## 0.2.0 (2026-12-15)
+**Mouse brain is automatic.** When the sample sheet (columns `species`, `tissue`) or the parameters say
+mouse + brain, MS07 registers every section to the Allen mouse brain atlas with no other setting:
+- the front-to-back level is searched over the whole brain (coarse every 0.5 mm with four starting
+  rotations, then every 0.1 mm); tested on real atlas slices: within 0.03 mm, Dice 0.99, ~50 s a section;
+- each section is registered once and the fit is reused by every mode on the same pixel grid;
+- the atlas is downloaded on first use if it is not cached; more regions by default (hypothalamus,
+  midbrain, olfactory); new figure atlas_regions.png. Sagittal sections fall back to territories.
+**Reference data on the server.** `setup_references.py --all` (run by the installer) caches LIPID MAPS,
+SwissLipids, HMDB and the Allen atlas; each is tried on its own and failures are explained (HMDB
+blocks automated downloads: download it in a browser and use --hmdb_file). Fixed: the SwissLipids
+download is gzip-compressed and was not read. Metabolite modes use HMDB automatically when cached.
+The methods text lists the reference data used.
+**Publication figures.** Every figure as PNG (300 dpi) and PDF (vector, editable text), journal
+column widths, 7 pt Arial/Helvetica-type text, no titles inside figures; figures/legends.md with a
+legend for every figure; figures/source_data/<figure>.csv with the plotted numbers; figures/index.json
+listing each figure's kind and data (for the website's interactive versions); ion images on black
+with a colour bar per lipid; volcano labels that do not overlap; new sections_pca.png;
+tables/supplementary_tables.xlsx with a README sheet describing every column.
+**Normalisation check in every region.** RMS and median normalisation are now compared in every region
+(they were in the whole section only), and significant results that shrink by more than half or
+reverse under median normalisation are flagged (normalisation_check = differs; open circles in
+volcano plots). This catches the TIC side effect where a lipid that dominates a region falls and
+every other lipid there seems to rise.
+**Other:** numpy pinned to 2.4.6 (brainglobe needs < 2.5); synthetic data generator --brain makes
+mouse brain sections from the Allen atlas; new tests (species/tissue, figure outputs, mouse brain
+end to end when MSI_TEST_CACHE points at a cached atlas).
+
+### For the copilot
+- The setup assistant should ask for (or fill in) species and tissue: mouse + brain turns on the atlas.
+- Interactive charts: read MS09_figures/<mode>/figures/index.json and each figure's source_data CSV;
+  ion images from MS09_figures/<mode>/ion_images.npz (now with log2fc and q per peak).
+
+## 0.1.1 (2026-12-15)
+- install/install_msi.sh: the tested packages need Python 3.13. When the machine has none
+  (e.g. Ubuntu 22.04 ships 3.10), the script downloads uv from GitHub and installs Python 3.13
+  inside the envs folder; no root needed, the system Python is untouched.
+- MS10: a nested f-string that needed Python 3.12 rewritten (the code now compiles on 3.11+).
+
 ## 0.1.0 (2026-12-14)
 First release, generalised from the CLN3 MALDI-MSI pipeline.
 - Steps MS01-MS10: validation, tissue and sections (any number per file), mass accuracy and
