@@ -190,7 +190,7 @@ def resample(sitk, moving_np, fixed_shape, tfm, nearest: bool):
 
 def register_section(guide: np.ndarray, tissue: np.ndarray, atlas: Atlas, ap_indices: list[int],
                      rotations: list[float], pixel_um: float, bspline_grid_mm: float, bspline_iters: int,
-                     log=None) -> dict:
+                     log=None, bspline: bool = True) -> dict:
     """guide: 2D float image of ONE section (0 outside), tissue: its boolean mask."""
     import SimpleITK as sitk
     # one thread: SimpleITK's multithreaded metric sums are not added in a fixed order, so the
@@ -234,6 +234,10 @@ def register_section(guide: np.ndarray, tissue: np.ndarray, atlas: Atlas, ap_ind
 
     final = best["affine"]
     bs_ok = False
+    if not bspline:
+        lab_aff = resample(sitk, best["labels"].astype(np.float64), g.shape, best["affine"], nearest=True)
+        return {"ok": True, "ap_index": best["ap_index"], "rotation": best["rotation"], "ncc_affine": best["ncc"],
+                "dice": dice(tissue, lab_aff > 0), "tried": tried}
     try:
         grid_px = bspline_grid_mm * 1000 / pixel_um
         final = _register_bspline(sitk, fixed, sitk.GetImageFromArray(best["moving"]), best["affine"],
@@ -268,3 +272,37 @@ def wm_gm_from_guide(guide: np.ndarray, tissue: np.ndarray) -> tuple[np.ndarray,
     lo = tissue & ~hi
     wm, gm = (hi, lo) if hi.sum() <= lo.sum() else (lo, hi)
     return wm, gm
+
+
+def brain_ap_range(atlas: Atlas, min_fraction: float = 0.25) -> tuple[int, int]:
+    """AP indices whose coronal slice holds at least min_fraction of the largest slice's brain area
+    (leaves out the thin olfactory tip and the end of the cerebellum, where sections are rare)."""
+    area = (np.asarray(atlas.annotation) > 0).reshape(atlas.annotation.shape[0], -1).sum(axis=1)
+    ok = np.flatnonzero(area >= min_fraction * area.max())
+    return int(ok[0]), int(ok[-1])
+
+
+def search_and_register(guide: np.ndarray, tissue: np.ndarray, atlas: Atlas, rotations: list[float],
+                        pixel_um: float, bspline_grid_mm: float, bspline_iters: int, log=None,
+                        ap_indices: list[int] | None = None, coarse_mm: float = 0.5, fine_mm: float = 0.1) -> dict:
+    """Find the section's AP level without being told where to look, then register it.
+
+    Coarse pass: every coarse_mm along the whole brain, every starting rotation, affine only.
+    Fine pass: every fine_mm within one coarse step of the best level, the best rotation, then
+    the B-spline step. ap_indices given = skip the search and try exactly those levels.
+    """
+    if ap_indices:
+        return register_section(guide, tissue, atlas, ap_indices, rotations, pixel_um, bspline_grid_mm,
+                                bspline_iters, log)
+    lo, hi = brain_ap_range(atlas)
+    step = max(1, int(round(coarse_mm * 1000 / atlas.res)))
+    coarse = list(range(lo, hi + 1, step))
+    c = register_section(guide, tissue, atlas, coarse, rotations, pixel_um, bspline_grid_mm, bspline_iters, log,
+                         bspline=False)
+    if not c.get("ok"):
+        return c
+    fstep = max(1, int(round(fine_mm * 1000 / atlas.res)))
+    fine = sorted({int(np.clip(a, lo, hi)) for a in range(c["ap_index"] - step, c["ap_index"] + step + 1, fstep)})
+    r = register_section(guide, tissue, atlas, fine, [c["rotation"]], pixel_um, bspline_grid_mm, bspline_iters, log)
+    r["coarse_tried"] = c["tried"]
+    return r
