@@ -175,44 +175,64 @@ def main():
     run.provenance({"spatial": S})
 
 
+def _order(px, design):
+    first = px.drop_duplicates("sample_id").set_index("sample_id")
+    rank = {design.get("control"): 0, design.get("case"): 1}
+    return sorted(first.index, key=lambda s: (rank.get(first.loc[s, "group"], 9), s)), first
+
+
 def _figures(out, px, sp, kk, design, px_um, errs):
-    order = px.drop_duplicates("sample_id").sort_values(["group", "sample_id"])["sample_id"].tolist()
+    order, first = _order(px, design)
     nr, nc = figs.grid(len(order), 6)
     if "territory" in px:
         terrs = sorted(px["territory"].unique(), key=lambda t: int(t[1:]))
-        cmap = plt.get_cmap("tab20")
+        cmap = plt.get_cmap("tab10" if len(terrs) <= 10 else "tab20")
         code = {t: i for i, t in enumerate(terrs)}
-        fig, axes = plt.subplots(nr, nc, figsize=(2.0 * nc, 2.0 * nr + 0.4), squeeze=False)
+        fig, axes = plt.subplots(nr, nc, figsize=(figs.FULL, figs.FULL / nc * nr * 0.9 + 0.3), squeeze=False)
         for ax, sid in zip(axes.flat, order):
             img = pixels.section_image(px, px["territory"].map(code).to_numpy(float), sid)
-            ax.imshow(np.ma.masked_invalid(img), cmap=cmap, vmin=-0.5, vmax=19.5)
-            ax.set_title(f"{sid}\n{px.loc[px.sample_id == sid, 'group'].iloc[0]}", fontsize=7)
+            ax.imshow(np.ma.masked_invalid(img), cmap=cmap, vmin=-0.5, vmax=cmap.N - 0.5)
+            ax.set_title(f"{sid} ({first.loc[sid, 'group']})", fontsize=6)
             figs.image_axes(ax)
         for ax in list(axes.flat)[len(order):]:
             ax.axis("off")
+        figs.scalebar(axes[0, 0], px_um, color="black")
         handles = [plt.Rectangle((0, 0), 1, 1, color=cmap(code[t])) for t in terrs]
-        fig.legend(handles, terrs, ncol=min(10, len(terrs)), loc="lower center", fontsize=7)
-        figs.save(fig, out / "figures" / "territories.png")
+        fig.legend(handles, terrs, ncol=min(10, len(terrs)), loc="lower center", fontsize=6, bbox_to_anchor=(0.5, -0.03))
+        figs.save(fig, out / "figures" / "territories.png",
+                  source=px[["sample_id", "group", "x", "y", "territory"]],
+                  legend="Tissue territories: Leiden clusters of the NMF activities (each pixel averaged with its nearest "
+                         "pixels), learned on control sections and assigned to every pixel by its nearest neighbours. "
+                         "Sections ordered by group. Scale bar, 1 mm.")
     sid = order[0]
     nr2, nc2 = figs.grid(kk, 5)
-    fig, axes = plt.subplots(nr2, nc2, figsize=(2.0 * nc2, 2.0 * nr2), squeeze=False)
+    fig, axes = plt.subplots(nr2, nc2, figsize=(figs.FULL * nc2 / 5, figs.FULL / 5 * nr2), squeeze=False)
     for i, ax in enumerate(axes.flat):
         if i >= kk:
             ax.axis("off")
             continue
+        ax.set_facecolor("black")
         ax.imshow(np.ma.masked_invalid(pixels.section_image(px, px[f"NMF{i + 1}"].to_numpy(), sid)), cmap="viridis")
-        ax.set_title(f"NMF{i + 1}", fontsize=7)
+        ax.set_title(f"NMF{i + 1}", fontsize=6)
         figs.image_axes(ax)
-    fig.suptitle(f"NMF activities, section {sid}", fontsize=8)
-    figs.save(fig, out / "figures" / "nmf_components.png")
-    fig, axes = plt.subplots(1, 2 if errs else 1, figsize=(8 if errs else 4, 3), squeeze=False)
-    axes[0, 0].hist(sp["morans_i"].dropna(), bins=30, color=figs.GREY)
+    figs.scalebar(axes[0, 0], px_um)
+    figs.save(fig, out / "figures" / "nmf_components.png",
+              source=px.loc[px["sample_id"] == sid, ["sample_id", "x", "y"] + [f"NMF{i + 1}" for i in range(kk)]],
+              legend=f"Activity of each NMF component in section {sid}; each component is a set of lipids that vary "
+                     "together across the tissue (loadings in nmf_components.csv). Colour scale per component. Scale bar, 1 mm.")
+    fig, axes = plt.subplots(1, 2 if errs else 1, figsize=(figs.ONE_HALF if errs else figs.SINGLE, figs.SINGLE * 0.55),
+                             squeeze=False)
+    axes[0, 0].hist(sp["morans_i"].dropna(), bins=30, color=figs.GREY, edgecolor="white", linewidth=0.3)
     axes[0, 0].set_xlabel("Moran's I (median over sections)"); axes[0, 0].set_ylabel("Peaks")  # noqa: E702
     if errs:
         axes[0, 1].plot(list(errs), list(errs.values()), marker="o", color=figs.OKABE_ITO[0])
         axes[0, 1].axvline(kk, color="k", lw=0.5, ls=":")
         axes[0, 1].set_xlabel("NMF components (k)"); axes[0, 1].set_ylabel("Reconstruction error")  # noqa: E702
-    figs.save(fig, out / "figures" / "spatial_overview.png")
+        figs.panel_labels(axes[0])
+    figs.save(fig, out / "figures" / "spatial_overview.png", source=sp.reset_index(),
+              legend="(a) Spatial autocorrelation (Moran's I, 8 nearest pixels) of every peak, median over sections; values "
+                     "near 0 mean no spatial pattern. " + (f"(b) NMF reconstruction error by number of components; dotted "
+                                                           f"line, the chosen k = {kk} (elbow)." if errs else ""))
 
 
 if __name__ == "__main__":
