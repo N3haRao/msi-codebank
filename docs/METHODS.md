@@ -29,8 +29,13 @@ double bond up, ~9 mDa away) are flagged; isotopes never enter the statistics.
 
 ## Normalisation (MS05)
 Per-pixel TIC without matrix ions, scaled to its median. TIC is the common choice but is
-compositional: if abundant lipids rise, everything else appears to fall a little. MS08 therefore
-also reports fold changes under RMS and median normalisation (`log2fc_rms`, `log2fc_median`).
+compositional: if abundant lipids rise, everything else appears to fall, and the effect is strongest
+in a region dominated by a few lipids (white matter and its sulfatides). MS08 therefore repeats every
+test under RMS and median normalisation in every region (`log2fc_rms`, `log2fc_median`) and flags
+significant results whose change under median normalisation is less than half as large or reversed
+(`normalisation_check = differs`, open circles in the volcano plots). Median normalisation is robust
+with the hundreds of peaks of real data; with very few peaks it moves too, so the flag means "check",
+not "false".
 
 ## Spatial structure (MS06)
 Moran's I on an 8-nearest-pixel graph within each section measures whether a lipid forms a
@@ -43,10 +48,18 @@ compartment split by noise). A territory whose share of tissue differs more than
 groups is flagged: comparing groups inside it partly compares different tissue.
 
 ## Regions (MS07)
-Whole section (edge pixels removed), each territory, and for mouse brain optionally Allen CCF
-regions: each section is registered to coronal atlas slices (affine search over AP levels and
-starting rotations, then B-spline) using a white-matter lipid image as the guide; sections with a
-Dice overlap < 0.8 between tissue and warped atlas keep only whole-section and territory regions.
+Whole section (edge pixels removed) and each territory. For **mouse brain** (from the sheet's species
+and tissue columns or the parameters) also Allen CCF regions, automatically:
+* Guide image: the strongest sulfatide (white matter), else HexCer, else the NMF component with the
+  most spatial structure; mutual information is the metric, so contrast direction does not matter.
+* Where along the brain: the whole brain is searched, coarse (every 0.5 mm, starting rotations 0, 90,
+  180, 270 degrees, affine only) then fine (every 0.1 mm around the best level), then a B-spline step
+  for local differences (atrophy, ventricles). On real atlas slices, rotated and rescaled, the level
+  was found within 0.03 mm with Dice 0.99 (about 50 s per section).
+* Each section is registered once; modes on the same pixel grid reuse the fit of the mode with the
+  best guide lipid.
+* Sections whose warped atlas overlaps the tissue with Dice < 0.8 keep only whole-section and
+  territory regions; registration.csv and the overlay figures show every fit. Coronal sections only.
 
 ## Group comparison (MS08)
 Per region, each section's pixels are averaged to **one value per section and peak** (sections of
@@ -63,6 +76,13 @@ of half the smallest positive value only for peaks with zeros).
   (`differential.peak_family`); q < 0.05 is significant. |log2FC| >= 0.2 is flagged, not filtered.
 * Lipid classes: the named species of each class (ambiguous across classes left out) are summed
   per section and region and tested the same way; ratios between classes likewise.
+
+## Figures
+PNG (300 dpi) and PDF (vector; text stays editable, fonttype 42), journal column widths (89, 120 and
+183 mm), 7 pt sans-serif text, colour-blind safe colours (Okabe-Ito for groups, viridis for ion images,
+red-blue for fold changes). No titles inside figures: the legends are in figures/legends.md, the
+plotted numbers in figures/source_data/. Ion images share one colour scale per lipid across sections
+(0 to its 99th percentile), so sections can be compared by eye.
 
 ## What the code bank does not do
 No pixel-level tests between groups (pixels are not replicates), no batch correction of
