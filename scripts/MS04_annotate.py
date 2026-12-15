@@ -7,7 +7,7 @@ LIPID MAPS / SwissLipids when cached. Tolerance: from the calibrant spread measu
 
 Flags: ambiguous (several compositions fit), isotope (13C peak of a lower peak), type II
 overlap (M+2 of the species one double bond up). Brain extras: names are scored against
-published mouse-brain lipidomes (reference/lamanno2026) when tissue_type is brain.
+published mouse-brain lipidomes (reference/lamanno2026) when the tissue is brain.
 
 Writes per mode: annotations.csv (one row per MS03 peak), figures/annotation_overview.png.
 """
@@ -47,7 +47,7 @@ def main():
         ext = annotate.build_extended_library(lmsd, refdb.cached_table(run, "swisslipids"), log)
         ext = ext if ext is not None and len(ext) else None
     be = A.get("brain_evidence", "auto")
-    brain = (be is True) or (be == "auto" and str(run.get("tissue_type", "other")).lower() == "brain")
+    brain = (be is True) or (be == "auto" and run.context()["tissue_type"] == "brain")
     ref = evidence.load(annotate.REF / "lamanno2026") if brain else None
     resolver = (lambda names: ref.resolve(names, float(A.get("brain_molar_fraction", 0.8)))) if ref is not None else None
     summary = {}
@@ -105,26 +105,35 @@ def main():
         named = res[(res["annotation"] != "") & ~res["is_isotope"]]
         log.info(f"[{m}] {len(res)} peaks, tolerance {tol:.2f} ppm ({src}): {n1} named by class rules, {n2} by the "
                  f"database second pass; {int(res['is_isotope'].sum())} isotopes, {int(res['ambiguous'].sum())} ambiguous")
-        fig, axes = plt.subplots(1, 2, figsize=(10, 3.4), gridspec_kw={"width_ratios": [1, 1.6]})
-        axes[0].hist(named["ppm_error"], bins=30, color=figs.GREY, edgecolor="white")
+        fig, axes = plt.subplots(1, 2, figsize=(figs.FULL, figs.FULL * 0.32), gridspec_kw={"width_ratios": [1, 1.7]})
+        axes[0].hist(named["ppm_error"], bins=30, color=figs.GREY, edgecolor="white", linewidth=0.3)
         axes[0].axvline(0, color="k", lw=0.5)
         axes[0].set_xlabel("Mass error of the best match (ppm)"); axes[0].set_ylabel("Peaks")  # noqa: E702
-        axes[0].set_title(f"{len(named)} named peaks (tolerance ±{tol:.1f} ppm)")
         md = res["mz"] - np.floor(res["mz"])
         cls = res["lipid_class"].replace("", "Unannotated")
         order = sorted(cls.unique(), key=lambda c: (c == "Unannotated", -int((cls == c).sum())))
         for k, c in enumerate(order):
             sel = cls == c
-            axes[1].scatter(res["mz"][sel], md[sel], s=8, color="0.8" if c == "Unannotated" else plt.get_cmap("tab20")(k % 20),
+            axes[1].scatter(res["mz"][sel], md[sel], s=6, color="0.8" if c == "Unannotated" else plt.get_cmap("tab20")(k % 20),
                             label=c, edgecolors="none")
-        axes[1].set_xlabel("m/z"); axes[1].set_ylabel("Mass defect")  # noqa: E702
-        axes[1].legend(ncol=2, fontsize=6, bbox_to_anchor=(1.01, 1), loc="upper left")
-        axes[1].set_title("Mass defect by class")
-        figs.save(fig, out / "figures" / "annotation_overview.png")
-        summary[m] = {"peaks": len(res), "named": int(len(named)), "tolerance_ppm": tol, "tolerance_source": src,
+        axes[1].set_xlabel("m/z"); axes[1].set_ylabel("Mass defect (m/z minus nominal mass)")  # noqa: E702
+        axes[1].legend(ncol=2, fontsize=5, bbox_to_anchor=(1.01, 1), loc="upper left", markerscale=1.3)
+        figs.panel_labels(axes)
+        figs.save(fig, out / "figures" / "annotation_overview.png",
+                  source=res.reset_index()[["peak_id", "mz", "label", "lipid_class", "ppm_error", "is_isotope", "ambiguous"]],
+                  legend=f"Annotation of the {len(res)} peaks ({m} mode). (a) Mass error of the best database match of the "
+                         f"{len(named)} named monoisotopic peaks (tolerance ±{tol:.1f} ppm, from the calibrant spread). (b) Mass "
+                         "defect plot coloured by lipid class; species of one class fall on lines set by chain length and "
+                         "unsaturation. Grey, unannotated peaks.")
+        dbs = (["LIPID MAPS (composition filter and second pass)"] if lmsd is not None else []) + \
+              (["SwissLipids (second pass)"] if refdb.cached_table(run, "swisslipids") is not None and ext is not None else []) + \
+              ([f"HMDB" if (run.cache_root / "hmdb" / "hmdb.parquet").exists() and run.get("annotation.metabolite_db", "auto") in ("auto", "hmdb")
+                else "curated metabolite list"] if D.get("analyte") == "metabolite" else []) + \
+              (["Lipid Brain Atlas mouse brain evidence (La Manno lab, CC BY 4.0)"] if ref is not None else [])
+        summary[m] = {"databases": dbs, "peaks": len(res), "named": int(len(named)), "tolerance_ppm": tol, "tolerance_source": src,
                       "lipidmaps_filter": use_lm, "second_pass": n2, "brain_evidence": ref is not None}
     run.write_json(summary, run.step_dir() / "summary.json")
-    run.provenance({"annotation": A, "tissue_type": run.get("tissue_type")})
+    run.provenance({"annotation": A, **run.context()})
 
 
 if __name__ == "__main__":
