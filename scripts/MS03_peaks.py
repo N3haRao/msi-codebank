@@ -173,15 +173,21 @@ def main():
                       "pixel_size_um": (design.get("pixel_size_um") or {}).get(m), "file_offsets_ppm": offsets})
         A.write_h5ad(out / "matrix_raw.h5ad", compression="gzip")
         v.to_csv(out / "peaks.csv")
-        fig, axes = plt.subplots(1, 2, figsize=(9, 3))
-        axes[0].vlines(v["mz"], 0, v["median_height"], lw=0.6, color=figs.OKABE_ITO[0])
+        fig, axes = plt.subplots(1, 2, figsize=(figs.FULL, figs.FULL * 0.3), gridspec_kw={"width_ratios": [2.2, 1]})
+        axes[0].vlines(v["mz"], 0, v["median_height"], lw=0.5, color=figs.OKABE_ITO[0], label="kept peaks")
         mxv = var[var["is_matrix"]]
-        axes[0].vlines(mxv["mz"], 0, mxv["median_height"], lw=0.6, color=figs.OKABE_ITO[3], label="matrix")
-        axes[0].set_xlabel("m/z"); axes[0].set_ylabel("Median peak height")  # noqa: E702
-        axes[0].set_title(f"{len(v)} peaks kept ({m})")
-        axes[1].hist(v["frac_pixels"], bins=30, color=figs.GREY)
-        axes[1].set_xlabel("Share of tissue pixels above background"); axes[1].set_ylabel("Peaks")  # noqa: E702
-        figs.save(fig, out / "figures" / "peak_overview.png")
+        if len(mxv):
+            axes[0].vlines(mxv["mz"], 0, mxv["median_height"], lw=0.5, color=figs.OKABE_ITO[3], label="matrix ions (set aside)")
+        axes[0].set_xlabel("m/z"); axes[0].set_ylabel("Median peak height (a.u.)")  # noqa: E702
+        axes[0].legend(loc="upper right")
+        axes[1].hist(v["frac_pixels"], bins=30, color=figs.GREY, edgecolor="white", linewidth=0.3)
+        axes[1].set_xlabel("Tissue pixels above background (fraction)"); axes[1].set_ylabel("Peaks")  # noqa: E702
+        figs.panel_labels(axes)
+        figs.save(fig, out / "figures" / "peak_overview.png",
+                  source=var[["mz", "median_height", "n_sections", "frac_pixels", "off_on_ratio", "is_matrix", "matrix_ion"]],
+                  legend=f"Consensus peak list ({m} mode). (a) Median height on section mean spectra of the {len(v)} peaks kept "
+                         f"(blue) and the matrix ions set aside (purple). (b) Fraction of tissue pixels in which each kept peak "
+                         f"is above background (3 x its off-tissue mean).")
         summary[m] = {"peaks": int(len(v)), "pixels": int(X.shape[0]), "matrix_ions": int(var["is_matrix"].sum()),
                       "align_ppm": align, "recalibrated": recal}
     run.write_json(summary, run.step_dir() / "summary.json")
