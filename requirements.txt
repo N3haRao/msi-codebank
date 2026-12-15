@@ -1,5 +1,5 @@
-# Tested versions (December 2026). install/install_msi.sh installs exactly these.
-numpy==2.5.5
+# Tested versions (December 2026), Python 3.13. install/install_msi.sh installs exactly these.
+numpy==2.4.6          # brainglobe-atlasapi needs numpy < 2.5
 scipy==1.18.1
 pandas==3.1.2
 pyarrow==26.0.1
@@ -17,5 +17,7 @@ matplotlib==3.11.2
 PyYAML==6.0.4
 psutil==7.2.2
 pytest==9.2.0
-# Brain extras (optional): the Allen mouse brain atlas download for MS07 atlas regions
-brainglobe-atlasapi
+openpyxl==3.1.5
+adjustText==1.4.0
+# Allen mouse brain atlas client (MS07 atlas regions for mouse brain)
+brainglobe-atlasapi==3.1.0
