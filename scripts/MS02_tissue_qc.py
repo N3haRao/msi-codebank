@@ -141,14 +141,19 @@ def main():
             log.info(f"[{m}] mass error median {tol_raw['median_ppm']:+.2f} ppm, spread {tol_raw['robust_sd_ppm']:.2f} ppm "
                      f"({tol_rec['robust_sd_ppm']:.2f} after per-file recalibration)")
         if len(good):
-            fig, ax = plt.subplots(figsize=(6, 3))
+            fig, ax = plt.subplots(figsize=(figs.SINGLE, figs.SINGLE * 0.6))
             for j, (k, g) in enumerate(good.groupby("file_key")):
-                ax.scatter(g.theoretical_mz, g.ppm_error, s=12, color=figs.OKABE_ITO[j % 8], label=k, alpha=0.8)
+                ax.scatter(g.theoretical_mz, g.ppm_error, s=8, color=figs.OKABE_ITO[j % 8], label=k, alpha=0.85,
+                           edgecolors="none")
+                ax.axhline(per_file[k], color=figs.OKABE_ITO[j % 8], lw=0.5, ls=":")
             ax.axhline(0, color="k", lw=0.5)
             ax.set_xlabel("m/z"); ax.set_ylabel("Mass error (ppm)")  # noqa: E702
-            ax.legend(fontsize=6, ncol=2)
-            ax.set_title(f"Calibrant mass error ({m})")
-            figs.save(fig, out / "figures" / "mass_error.png")
+            ax.legend(fontsize=5, ncol=2, loc="best", markerscale=1.2)
+            figs.save(fig, out / "figures" / "mass_error.png", source=good[["file_key", "sample_id", "name", "adduct",
+                                                                              "theoretical_mz", "mz", "ppm_error", "snr"]],
+                      legend=f"Mass error of known abundant lipids (calibrants) on each section's mean spectrum ({m} mode), "
+                             f"coloured by file; dotted lines, each file's median error, removed before peak alignment "
+                             f"(recalibration). Calibrants with signal-to-noise >= {min_snr:g} shown.")
         summary[m] = {"sections": int(sec_df["found"].sum()) if len(sec_df) else 0, "sections_in_sheet": len(sec_df),
                       "files": len(file_rows), **{k: ma[k] for k in ("median_ppm", "robust_sd_raw_ppm", "tol_recalibrated_ppm")}}
         missing = sec_df[~sec_df["found"]]["sample_id"].tolist() if len(sec_df) else []
@@ -160,12 +165,15 @@ def main():
 
 def _figures(run, out, key, fname, r, tic, msum, nonmatrix, lab_img, rows, gc, gcol, axis, means, px_um, mx):
     from matplotlib.colors import ListedColormap
+
+    import pandas as pd
     d = out / "figures"
     n = len(rows)
-    fig, axes = plt.subplots(1, 2, figsize=(8, 3.6))
+    h, w = lab_img.shape
+    width = figs.FULL if w > 1.4 * h else figs.ONE_HALF
+    fig, axes = plt.subplots(1, 2, figsize=(width, width / 2 * h / w + 0.3))
     im = axes[0].imshow(np.log1p(r.to_image(tic)), cmap="magma")
-    axes[0].set_title("Total ion current")
-    figs.colorbar(fig, im, axes[0], "log(1 + TIC)")
+    figs.colorbar(fig, im, axes[0], "log(1 + total ion current)")
     axes[1].imshow(np.log1p(r.to_image(nonmatrix)), cmap="Greys_r")
     sid = dict(zip(rows["section_n"], rows["sample_id"]))
     grp = dict(zip(rows["section_n"], rows[gc]))
@@ -176,25 +184,31 @@ def _figures(run, out, key, fname, r, tic, msum, nonmatrix, lab_img, rows, gc, g
         yy, xx = np.nonzero(lab_img == k)
         if len(yy):
             axes[1].text(xx.mean(), yy.mean(), f"{k}\n{sid.get(k, '?')}\n{grp.get(k, '')}", ha="center", va="center",
-                         fontsize=7, weight="bold", bbox=dict(facecolor="white", alpha=0.85, lw=0, boxstyle="round,pad=0.25"))
-    axes[1].set_title("Sections (number, sample, group)")
+                         fontsize=5, weight="bold", bbox=dict(facecolor="white", alpha=0.85, lw=0, boxstyle="round,pad=0.2"))
     for ax in axes:
         figs.image_axes(ax)
         figs.scalebar(ax, px_um)
-    fig.suptitle(fname, fontsize=9)
-    figs.save(fig, d / f"sections_{key}.png")
-    fig, ax = plt.subplots(figsize=(9, 3))
+    figs.panel_labels(axes, x=0.0)
+    figs.save(fig, d / f"sections_{key}.png", legend=(
+        f"Tissue sections in {fname}. (a) Total ion current per pixel (log scale). (b) Ion current without matrix ions "
+        "(greyscale) with the sections found, numbered along the slide and labelled with the sample and group the sample "
+        "sheet gives each number; check these against the slide layout. Scale bar, 1 mm."))
+    fig, ax = plt.subplots(figsize=(figs.FULL, figs.FULL * 0.3))
+    src = {}
     for g, sp in means.items():
         k = 0 if g == "off" else int(g[1:])
         lbl = "off tissue" if g == "off" else f"{sid.get(k, g)} ({grp.get(k, '')})"
         col = figs.GREY if g == "off" else cols[k - 1]
-        ax.plot(*figs.decimate(axis, sp), lw=0.5, color=col, label=lbl, alpha=0.85)
+        x, y = figs.decimate(axis, sp)
+        ax.plot(x, y, lw=0.4, color=col, label=lbl, alpha=0.85)
+        src[lbl] = sp
     for j, (_, x) in enumerate(mx.iterrows()):
-        ax.axvline(x.mz, color=figs.OKABE_ITO[3], lw=0.5, ls="--", label="matrix ions" if j == 0 else None)
-    ax.set_xlabel("m/z"); ax.set_ylabel("Mean intensity")  # noqa: E702
-    ax.legend(ncol=3, fontsize=6)
-    ax.set_title(f"Mean spectra: {fname}")
-    figs.save(fig, d / f"mean_spectra_{key}.png")
+        ax.axvline(x.mz, color=figs.OKABE_ITO[3], lw=0.4, ls="--", label="matrix ions" if j == 0 else None)
+    ax.set_xlabel("m/z"); ax.set_ylabel("Mean intensity (a.u.)")  # noqa: E702
+    ax.legend(ncol=4, fontsize=5)
+    figs.save(fig, d / f"mean_spectra_{key}.png", source=pd.DataFrame({"mz": axis, **src}).iloc[::max(1, len(axis) // 50000)],
+              legend=f"Mean spectrum of each section and of the off-tissue pixels in {fname}; dashed lines, matrix ions. "
+                     "Spectra are max-pooled for display.")
 
 
 if __name__ == "__main__":
