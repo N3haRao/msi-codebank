@@ -3,6 +3,7 @@
 
     python scripts/make_synthetic.py --out synth                      # 4 slides x 2 sections, paired
     python scripts/make_synthetic.py --out synth3 --sections_per_file 3 --n_per_group 3   # unpaired
+    python scripts/make_synthetic.py --out brain --brain        # mouse brain sections cut from the Allen atlas
 
 What you get
   synth/
@@ -17,6 +18,11 @@ Planted for the case group: Cer x2.0 and BMP/PG x1.8 everywhere, HexCer x1.6 eve
 SHexCer 42:2;O2 x0.55 in the core only, PC 36:1 [M+K]+ x1.5 (positive mode). Every lipid
 also varies by ~10% from section to section on its own (biological variation). Every file gets its
 own m/z offset (1.5-4 ppm) and intensity scale, every section its own animal-to-animal noise.
+
+--brain: the sections are real coronal slices of the Allen mouse brain atlas (needs the atlas cached:
+scripts/setup_references.py --atlas) around bregma -1.8 mm, slightly rotated, at 100 um pixels, as
+centroided spectra (small files). "core" = white matter (fiber tracts), "spot" = hippocampus, and the
+sheet says species mouse, tissue brain, so the code bank registers the sections to the atlas by itself.
 """
 from __future__ import annotations
 
@@ -77,6 +83,22 @@ def section_areas(rng, scale: float) -> np.ndarray:
     spot = ((yy - (cy + 0.45 * ry)) ** 2 + (xx - (cx + 0.35 * rx)) ** 2) <= (0.18 * ry) ** 2
     a[spot & (r <= 1)] = 3
     return a
+
+
+def brain_section_areas(atlas, rng, scale: float, pixel_um: float, bregma: float) -> np.ndarray:
+    """0 outside, 1 other brain, 2 white matter, 3 hippocampus, from an Allen coronal slice."""
+    from scipy import ndimage
+
+    from msicb import register
+    ap = int(round((5.40 - bregma) * 1000 / atlas.res))
+    lab = register.to_msi_scale(atlas.coronal(ap), atlas.res, pixel_um / scale, order=0)
+    lab = ndimage.rotate(lab, rng.uniform(-6, 6), reshape=True, order=0)
+    a = np.zeros(lab.shape, np.uint8)
+    a[lab > 0] = 1
+    a[np.isin(lab, list(atlas.ids_under(["fiber tracts"])))] = 2
+    a[np.isin(lab, list(atlas.ids_under(["HPF"])))] = 3
+    rr, cc = np.nonzero(a)
+    return a[rr.min():rr.max() + 1, cc.min():cc.max() + 1]
 
 
 def ion_list(spec):
@@ -158,7 +180,26 @@ def main():
     ap.add_argument("--modes", default="negative,positive")
     ap.add_argument("--groups", default="control,case")
     ap.add_argument("--seed", type=int, default=7)
+    ap.add_argument("--brain", action="store_true", help="mouse brain sections from the Allen atlas (needs it cached)")
+    ap.add_argument("--cache_dir", help="where setup_references.py cached the atlas (default: as the code bank)")
+    ap.add_argument("--pixel_um", type=float, default=None, help="pixel size (default 50, or 100 with --brain)")
     a = ap.parse_args()
+    px_um = a.pixel_um or (100.0 if a.brain else 50.0)
+    atlas = None
+    if a.brain:
+        from types import SimpleNamespace
+
+        from msicb import register
+        import importlib.util
+        spec_ = importlib.util.spec_from_file_location("setup_references", Path(__file__).with_name("setup_references.py"))
+        sr = importlib.util.module_from_spec(spec_)
+        spec_.loader.exec_module(sr)
+        cache = sr.cache_root(a.cache_dir)
+        cfg = {"registration.atlas_source": "brainglobe", "registration.atlas_name": "allen_mouse_25um"}
+        atlas = register.load_atlas(SimpleNamespace(cache_root=cache, config_path=Path("."), get=lambda k, d=None: cfg.get(k, d)),
+                                    SimpleNamespace(info=lambda m: None, warning=print))
+        if atlas is None:
+            raise SystemExit(f"--brain needs the Allen atlas cached in {cache}: python scripts/setup_references.py --atlas")
     rng = np.random.default_rng(a.seed)
     out = Path(a.out).resolve()
     (out / "imzml").mkdir(parents=True, exist_ok=True)
@@ -178,16 +219,23 @@ def main():
     rows, truth = [], []
     for fi in range(n_files):
         idx = list(range(fi * k, min(n_sec, (fi + 1) * k)))
-        H = len(idx) * SEC_H + (len(idx) + 1) * GAP
-        W = SEC_W + 2 * GAP
+        pieces = []
+        for si in idx:
+            scale = 0.93 if groups[si] == case else 1.0
+            pieces.append(brain_section_areas(atlas, rng, scale, px_um, -1.8 + rng.normal(0, 0.1)) if a.brain
+                          else section_areas(rng, scale))
+        gap = max(GAP, 3) if not a.brain else 4
+        H = sum(p_.shape[0] for p_ in pieces) + (len(pieces) + 1) * gap
+        W = max(p_.shape[1] for p_ in pieces) + 2 * gap
         areas = np.zeros((H, W), np.uint8)
         sec = np.zeros((H, W), np.uint8)
-        for j, si in enumerate(idx):
-            scale = 0.93 if groups[si] == case else 1.0
-            a_ = section_areas(rng, scale)
-            r0 = GAP + j * (SEC_H + GAP)
-            areas[r0:r0 + SEC_H, GAP:GAP + SEC_W] = a_
-            sec[r0:r0 + SEC_H, GAP:GAP + SEC_W] = np.where(a_ > 0, j + 1, 0)
+        r0 = gap
+        for j, a_ in enumerate(pieces):
+            h_, w_ = a_.shape
+            c0 = gap + (W - 2 * gap - w_) // 2
+            areas[r0:r0 + h_, c0:c0 + w_] = a_
+            sec[r0:r0 + h_, c0:c0 + w_] = np.where(a_ > 0, j + 1, 0)
+            r0 += h_ + gap
         slide = f"S{fi + 1}"
         offset = float(rng.uniform(1.5, 4.0))
         scale = float(rng.uniform(0.75, 1.3))
@@ -195,7 +243,8 @@ def main():
         files = {}
         for m in modes:
             p = out / "imzml" / f"slide{fi + 1}_{m}.imzML"
-            lst = write_file(p, MODES[m], areas, sec, case_of, rng, offset + (0.5 if m == "positive" else 0), scale)
+            spec = dict(MODES[m], storage="processed", stype="centroid", R=None) if a.brain else MODES[m]
+            lst = write_file(p, spec, areas, sec, case_of, rng, offset + (0.5 if m == "positive" else 0), scale)
             files[m] = f"imzml/{p.name}"
             if fi == 0:
                 for d in lst:
@@ -206,13 +255,16 @@ def main():
         for j, si in enumerate(idx):
             rows.append({"sample_id": f"{groups[si]}_{si + 1:02d}", "group": groups[si], "slide": slide,
                          "section": j + 1, "sex": "F" if si % 4 < 2 else "M",
+                         **({"species": "mouse", "tissue": "brain"} if a.brain else {}),
                          **{f"imzml_{m}": files[m] for m in modes}})
     pd.DataFrame(rows).to_csv(out / "sample_sheet.csv", index=False)
     pd.DataFrame(truth).to_csv(out / "truth.csv", index=False)
     params = {"run_name": "synthetic", "sample_sheet": "sample_sheet.csv", "data_dir": ".",
               "modes": {m: {"polarity": MODES[m]["pol"], "analyte": "lipid"} for m in modes},
               "design": {"control": control, "case": case},
-              "acquisition": {"pixel_size_um": 50, "matrix_formula": MATRIX}}
+              "acquisition": {"pixel_size_um": px_um, "matrix_formula": MATRIX}}
+    if a.cache_dir:
+        params["cache_dir"] = str(Path(a.cache_dir).resolve())
     (out / "params.yaml").write_text(yaml.safe_dump(params, sort_keys=False))
     print(f"\n{len(rows)} sections in {n_files} files -> {out}")
 
