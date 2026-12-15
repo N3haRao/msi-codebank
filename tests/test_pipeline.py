@@ -1,5 +1,6 @@
 """End-to-end runs on synthetic data with planted effects."""
 import json
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
@@ -55,8 +56,22 @@ def test_site_exports(paired_run):
     z = np.load(paired_run / "MS09_figures/negative/ion_images.npz")
     assert z["values"].dtype == np.uint8 and z["values"].shape[1] == len(z["x"])
     assert len(z["sections"]) == 8 and str(z["sections"][0]).startswith("control")
-    for f in ("tables/peaks_whole.csv", "tables/classes.csv", "figures/volcano_whole.png", "figures/ion_images_top.png"):
-        assert (paired_run / "MS09_figures/negative" / f).exists()
+    d = paired_run / "MS09_figures/negative"
+    for f in ("tables/peaks_whole.csv", "tables/classes.csv", "tables/supplementary_tables.xlsx", "figures/legends.md",
+              "figures/index.json", "figures/sections_pca.png"):
+        assert (d / f).exists(), f
+    index = json.loads((d / "figures/index.json").read_text())
+    for item in index:                                   # every figure: PNG + PDF, a legend, its source data
+        png = d / "figures" / item["file"]
+        assert png.exists() and png.with_suffix(".pdf").exists()
+        assert item["file"] in (d / "figures/legends.md").read_text()
+        if item["source"].startswith("source_data/"):
+            assert (d / "figures" / item["source"]).exists()
+    xl = pd.ExcelFile(d / "tables/supplementary_tables.xlsx")
+    assert {"README", "peaks_whole", "classes", "sections", "annotations"} <= set(xl.sheet_names)
+    P = pd.read_csv(paired_run / "MS08_differential/negative/results_peaks.csv")
+    assert {"log2fc_median", "log2fc_rms", "normalisation_check"} <= set(P.columns)
+    assert P.loc[P["region"] != "whole", "log2fc_median"].notna().any()     # checks run in every region
 
 
 def test_three_sections_per_file_unpaired(tmp_path):
@@ -108,3 +123,32 @@ def test_bad_inputs_stop_at_ms01(tmp_path, synth_paired):
     assert any("section" in e for e in v["errors"])
     st = json.loads((rd / "run_status.json").read_text())
     assert st["state"] == "failed" and st["failed_step"] == "MS01_validate_inputs"
+
+
+def test_mouse_brain_runs_the_atlas_by_itself(tmp_path):
+    """Sections cut from the real Allen atlas; the sheet says mouse + brain and nothing else is set.
+    Needs the atlas cached: set MSI_TEST_CACHE to the cache folder (about 5 minutes)."""
+    import os
+
+    import pytest
+    cache = os.environ.get("MSI_TEST_CACHE")
+    if not cache or not (Path(cache) / "atlas").exists():
+        pytest.skip("set MSI_TEST_CACHE to a cache folder with the Allen atlas to run this test")
+    d = tmp_path / "brain"
+    r = run(["scripts/make_synthetic.py", "--out", str(d), "--brain", "--cache_dir", cache, "--modes", "negative",
+             "--n_per_group", "3"])
+    assert r.returncode == 0, r.stderr[-2000:]
+    r = run(["scripts/run_msi.py", "--config", str(d / "params.yaml"), "--outdir", str(tmp_path / "runs")])
+    assert r.returncode == 0, r.stdout[-3000:]
+    rd = next((tmp_path / "runs").iterdir())
+    design = json.loads((rd / "MS01_validate_inputs/design.json").read_text())
+    assert design["species"] == "mouse" and design["tissue_type"] == "brain"
+    reg = pd.read_csv(rd / "MS07_regions/negative/registration.csv")
+    assert reg["ok"].all() and reg["dice"].min() > 0.9
+    assert reg["ap_bregma_mm"].between(-2.3, -1.3).all()            # planted around -1.8
+    regions = json.loads((rd / "MS07_regions/negative/regions.json").read_text())["regions"]
+    assert {"white_matter", "cortex", "hippocampus"} <= {r_["name"] for r_ in regions}
+    P = pd.read_csv(rd / "MS08_differential/negative/results_peaks.csv")
+    wm = P[(P["region"] == "white_matter") & (P["annotation"] == "SHexCer 42:2;O2")]
+    assert wm["log2fc"].iloc[0] < -0.4                               # planted x0.55 in white matter only
+    assert "Allen Mouse Brain" in (rd / "MS10_report/methods.md").read_text()
