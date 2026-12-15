@@ -141,3 +141,36 @@ def _complete_pairs(sub, col, gc, control, case, unit) -> bool:
         if sorted(u[gc]) != sorted([control, case]):
             return False
     return sub[col].nunique() >= 2
+
+
+SPECIES = {"mouse": "mouse", "mice": "mouse", "mus musculus": "mouse", "mm": "mouse", "mm10": "mouse", "mm39": "mouse",
+           "human": "human", "homo sapiens": "human", "hs": "human", "rat": "rat", "rattus norvegicus": "rat"}
+BRAIN = {"brain", "whole brain", "cerebrum", "cortex", "hippocampus", "cerebellum", "striatum", "thalamus",
+         "hypothalamus", "midbrain", "brainstem", "forebrain", "olfactory bulb", "spinal cord"}
+
+
+def _norm(key: str, v: str) -> str:
+    v = v.strip().lower()
+    if key == "species":
+        return SPECIES.get(v, v)
+    return "brain" if v in BRAIN or "brain" in v else v
+
+
+def resolve_context(df: pd.DataFrame, species_param, tissue_param) -> tuple[dict, list[str]]:
+    """Species and tissue: the parameter if set, else the sheet's species / tissue column
+    (synonyms like 'Mus musculus' and 'mouse', or 'hippocampus' and 'brain', count as one)."""
+    notes, out = [], {}
+    for key, param, col in (("species", species_param, "species"), ("tissue_type", tissue_param, "tissue")):
+        val = None
+        if param and str(param).lower() != "auto":
+            val, src = _norm(key, str(param)), "parameters"
+        elif col in df.columns and (df[col] != "").all():
+            vals = sorted({_norm(key, v) for v in df[col]})
+            if len(vals) == 1:
+                val, src = vals[0], f"sample sheet column '{col}'"
+            else:
+                notes.append(f"The sheet's '{col}' column has several values ({', '.join(vals)}): {key} left unknown.")
+        out[key] = val or "unknown"
+        if val:
+            notes.append(f"{key.replace('_', ' ').capitalize()}: {val} (from the {src}).")
+    return out, notes
