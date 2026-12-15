@@ -1,23 +1,30 @@
 """MS07: the regions MS08 compares groups in.
 
 Always: the whole section (edge pixels left out, tissue.erode_edge_px).
-territories (default for any tissue): each MS06 territory.
-atlas (brain extras, mouse): each section is registered to the Allen mouse brain atlas (CCF)
-  and pixels get the atlas regions listed in regions.atlas_regions (all sub-structures
-  included). The guide image is the strongest white-matter lipid (a sulfatide, else HexCer),
-  else the NMF component with the most spatial structure. Sections whose atlas fit overlaps
-  the tissue with Dice < regions.min_dice keep only whole-section and territory regions.
-  Needs the atlas cached (scripts/setup_references.py --atlas) and SimpleITK.
+territories (any tissue): each MS06 territory.
+atlas (mouse brain, chosen automatically when the sheet or parameters say mouse + brain):
+  each section is registered to the Allen mouse brain atlas (CCF, coronal) and its pixels get
+  the regions in regions.atlas_regions (all sub-structures included).
+  * Where along the brain: by default the whole brain is searched (coarse every 0.5 mm with four
+    starting rotations, then every 0.1 mm around the best level), so no position has to be given.
+  * Guide image: the strongest white-matter lipid (a sulfatide, else HexCer), else the NMF
+    component with the most spatial structure. Mutual information is the fit metric, so
+    whether white matter is bright or dark does not matter.
+  * Registered once per section: modes acquired on the same pixel grid reuse the fit of the
+    mode with the best guide lipid.
+  * Sections whose fit overlaps the tissue with Dice < regions.min_dice keep only whole-section
+    and territory regions (and are listed in registration.csv).
 
-Writes per mode: regions.csv.gz (pixel -> whole / territory / atlas region), regions.json
-(the list of regions with pixel counts per section), registration.csv, figures.
+Writes per mode: regions.csv.gz (pixel -> whole / territory / atlas region), regions.json,
+registration.csv, figures/registration_<section>.png and figures/atlas_regions.png.
 """
 from __future__ import annotations
 
+import anndata as ad
 import numpy as np
 import pandas as pd
 
-from msicb import figs, pixels, register
+from msicb import figs, pixels, register, spatial
 from msicb.figs import plt
 from msicb.run import step_main
 
@@ -26,25 +33,62 @@ def method_for(run, log) -> str:
     m = run.get("regions.method", "auto")
     if m != "auto":
         return m
-    if str(run.get("tissue_type", "other")).lower() == "brain":
-        src = run.get("regions.atlas_source", "brainglobe")
-        cached = (run.cache_root / "atlas").exists() if src == "brainglobe" else True
-        if cached:
-            return "atlas"
-        log.info("tissue_type is brain but no atlas is cached: using territories "
-                 "(scripts/setup_references.py --atlas to enable atlas regions)")
+    cx = run.context()
+    if cx["mouse_brain"]:
+        if str(run.get("regions.atlas_plane", "coronal")).lower() != "coronal":
+            log.info("mouse brain, but the sections are not coronal: atlas registration covers coronal sections "
+                     "only, so regions are the MS06 territories")
+            return "territories"
+        return "atlas"
+    log.info(f"species {cx['species']}, tissue {cx['tissue_type']}: regions are the MS06 territories "
+             "(the Allen atlas is used for mouse brain)")
     return "territories"
 
 
-def guide_values(run, m, a_X, var_names, ann, px):
-    order = [("SHexCer", "sulfatide"), ("HexCer", "HexCer")]
-    for cls, name in order:
+class _AtlasCtx:
+    """What register.load_atlas reads."""
+
+    def __init__(self, run):
+        R = run.get("regions") or {}
+        self.cfg = {"registration.atlas_source": R.get("atlas_source", "brainglobe"),
+                    "registration.atlas_name": R.get("atlas_name", "allen_mouse_25um")}
+        self.cache_root = run.cache_root
+        self.config_path = run.config_path
+
+    def get(self, k, d=None):
+        return self.cfg.get(k, d)
+
+
+def load_atlas(run, log):
+    R = run.get("regions") or {}
+    ctx = _AtlasCtx(run)
+    if R.get("atlas_source", "brainglobe") == "brainglobe" and not (run.cache_root / "atlas").exists() \
+            and R.get("download_atlas", True):
+        log.info(f"atlas not cached yet: downloading {ctx.get('registration.atlas_name')} into {run.cache_root / 'atlas'}")
+        try:
+            from brainglobe_atlasapi import BrainGlobeAtlas
+            (run.cache_root / "atlas").mkdir(parents=True, exist_ok=True)
+            BrainGlobeAtlas(ctx.get("registration.atlas_name"), brainglobe_dir=run.cache_root / "atlas", check_latest=False)
+        except Exception as e:  # noqa: BLE001
+            log.warning(f"atlas download failed ({e})")
+    return register.load_atlas(ctx, log)
+
+
+def guide_for(a, ann, px, log):
+    """(per-pixel values, name, score): score 2 sulfatide, 1 HexCer, 0 NMF component."""
+    for score, (cls, name) in ((2, ("SHexCer", "sulfatide")), (1, ("HexCer", "HexCer"))):
         cand = ann[(ann["lipid_class"] == cls) & ~ann["is_isotope"]]
+        cand = cand[cand.index.isin(a.var_names)]
         if len(cand):
             pid = cand["median_height"].astype(float).idxmax()
-            return a_X[:, list(var_names).index(pid)], f"{ann.loc[pid, 'label']} ({name})"
+            return np.asarray(a[:, pid].X).ravel(), f"{ann.loc[pid, 'label']} ({name})", score
     nm = [c for c in px.columns if c.startswith("NMF")]
-    return px[nm[0]].to_numpy(), nm[0]
+    sid = px["sample_id"].iloc[0]
+    sub = px[px["sample_id"] == sid]
+    W = spatial.knn_weights(sub[["x", "y"]].to_numpy(float), 8)
+    I, _ = spatial.morans_i(sub[nm].to_numpy(float), W)
+    best = nm[int(np.nanargmax(I))]
+    return px.loc[a.obs_names, best].to_numpy(), f"{best} (NMF component with the most spatial structure)", 0
 
 
 def main():
@@ -53,103 +97,149 @@ def main():
     R = run.get("regions") or {}
     design = run.read_json(run.prev("MS01_validate_inputs", "design.json"))
     method = method_for(run, log)
-    log.info(f"region method: {method}")
-    summary = {"method": method}
     atlas = None
     if method == "atlas":
-        cfg = {"registration": {"atlas_source": R.get("atlas_source", "brainglobe"), "atlas_name": R.get("atlas_name")}}
-
-        class _Ctx:  # register.load_atlas reads ctx.get / cache_root / config_path
-            cache_root = run.cache_root
-            config_path = run.config_path
-
-            def get(self, k, d=None):
-                cur = cfg
-                for p in k.split("."):
-                    cur = cur.get(p, {}) if isinstance(cur, dict) else {}
-                return cur or d
-        atlas = register.load_atlas(_Ctx(), log)
+        atlas = load_atlas(run, log)
         if atlas is None:
-            log.warning("atlas could not be loaded: using territories instead")
-            method = summary["method"] = "territories"
-    for m in run.modes:
-        sp_dir = run.prev("MS06_spatial", m)
-        if not (sp_dir / "pixels.csv.gz").exists():
-            continue
-        out = run.step_dir(None, m)
-        px = pd.read_csv(sp_dir / "pixels.csv.gz", index_col=0)
+            log.warning("the atlas could not be loaded: regions are the MS06 territories")
+            method = "territories"
+    log.info(f"region method: {method}")
+    summary = {"method": method, **run.context()}
+    modes = [m for m in run.modes if (run.prev("MS06_spatial", m) / "pixels.csv.gz").exists()]
+    data = {}
+    for m in modes:
+        px = pd.read_csv(run.prev("MS06_spatial", m, "pixels.csv.gz"), index_col=0)
         px["core"] = px["core"].astype(str) == "True"
+        data[m] = {"px": px}
+    fits: dict[str, dict] = {}            # sample_id -> {"xy": set, "lab": {(x, y): atlas id}, ...}
+    groups = {k: atlas.ids_under(v) for k, v in (R.get("atlas_regions") or {}).items()} if atlas else {}
+    if method == "atlas":
+        for m in modes:
+            a = ad.read_h5ad(run.prev("MS05_normalize", m, "matrix_norm.h5ad"))
+            ann = pd.read_csv(run.prev("MS04_annotate", m, "annotations.csv"), index_col=0, keep_default_na=False)
+            ann["is_isotope"] = ann["is_isotope"].astype(str) == "True"
+            vals, gname, score = guide_for(a, ann, data[m]["px"], log)
+            data[m].update(a=a, guide=vals, guide_name=gname, score=score)
+        order = sorted(modes, key=lambda m: -data[m]["score"])
+        px_um_all = design.get("pixel_size_um") or {}
+        b0 = float(R.get("bregma_ccf_ap_mm", 5.40))
+        apr = R.get("ap_search_bregma_mm", "auto")
+        ap_idx = None
+        if isinstance(apr, (list, tuple)) and len(apr) == 2:
+            bv = np.arange(min(apr), max(apr) + 1e-9, float(R.get("ap_step_mm", 0.1)))
+            ap_idx = sorted({int(round((b0 - b) * 1000 / atlas.res)) for b in bv})
+        rows = []
+        for m in order:
+            a, obs = data[m]["a"], data[m]["a"].obs
+            log.info(f"[{m}] guide image: {data[m]['guide_name']}")
+            px_um = float(px_um_all.get(m) or 50)
+            for sid in obs["sample_id"].unique():
+                sel = (obs["sample_id"] == sid).to_numpy()
+                xy = set(zip(obs["x"].to_numpy()[sel], obs["y"].to_numpy()[sel]))
+                prev = fits.get(sid)
+                if prev and len(xy & prev["xy"]) >= 0.9 * len(xy):
+                    continue                      # same pixel grid as a mode already registered
+                img = pixels.section_image(obs, np.log1p(np.clip(data[m]["guide"], 0, None)), sid, pad=2)
+                tissue = np.isfinite(img)
+                r = register.search_and_register(np.nan_to_num(img), tissue, atlas, list(R.get("try_rotations_deg", [0, 90, 180, 270])),
+                                                 px_um, float(R.get("bspline_grid_mm", 1.0)), int(R.get("bspline_iterations", 100)),
+                                                 log, ap_indices=ap_idx, coarse_mm=float(R.get("ap_coarse_mm", 0.5)),
+                                                 fine_mm=float(R.get("ap_step_mm", 0.1)))
+                ok = bool(r.get("ok")) and r["dice"] >= float(R.get("min_dice", 0.8))
+                bregma = b0 - r["ap_index"] * atlas.res / 1000 if r.get("ok") else np.nan
+                rows.append({"sample_id": sid, "registered_on": m, "guide": data[m]["guide_name"], "ok": ok,
+                             "dice": r.get("dice"), "ap_bregma_mm": round(bregma, 2), "rotation": r.get("rotation"),
+                             "bspline": r.get("bspline_used"), "scale_section_vs_atlas": r.get("scale_section_vs_atlas")})
+                log.info(f"[{m}] {sid}: bregma {bregma:+.2f} mm, rotation {r.get('rotation')}, Dice {r.get('dice', float('nan')):.2f}"
+                         + ("" if ok else " (below regions.min_dice: atlas regions not used for this section)"))
+                x, y = obs["x"].to_numpy()[sel], obs["y"].to_numpy()[sel]
+                labs = r.get("labels") if ok else None
+                lab_px = labs[y - y.min() + 2, x - x.min() + 2].astype(np.int64) if labs is not None else np.zeros(len(x), np.int64)
+                fits[sid] = {"xy": xy, "lab": dict(zip(zip(x, y), lab_px)), "ok": ok}
+                if r.get("ok"):
+                    fig, ax = plt.subplots(figsize=(figs.SINGLE, figs.SINGLE * img.shape[0] / img.shape[1] + 0.25))
+                    ax.set_facecolor("black")
+                    lo_, hi_ = np.nanpercentile(img, [2, 99.5])
+                    ax.imshow(np.ma.masked_invalid(img), cmap="Greys_r", vmin=lo_, vmax=hi_)
+                    handles = []
+                    ax.contour(r["labels"] > 0, levels=[0.5], colors=["white"], linewidths=0.6)
+                    handles.append(plt.Line2D([], [], color="0.3", lw=1, label="atlas brain outline"))
+                    cmap_ = plt.get_cmap("tab10")
+                    for k_, (gname_, ids) in enumerate(groups.items()):
+                        mask_ = np.isin(r["labels"], list(ids))
+                        if mask_.any():
+                            ax.contour(mask_, levels=[0.5], colors=[cmap_(k_)], linewidths=0.5)
+                            handles.append(plt.Line2D([], [], color=cmap_(k_), lw=1, label=gname_.replace("_", " ")))
+                    ax.legend(handles=handles, loc="upper left", bbox_to_anchor=(1.01, 1), fontsize=5)
+                    figs.image_axes(ax)
+                    figs.scalebar(ax, px_um)
+                    figs.save(fig, run.step_dir(None, m) / "figures" / f"registration_{sid}.png",
+                              legend=f"Section {sid} registered to the Allen mouse brain atlas (coronal, bregma "
+                                     f"{bregma:+.2f} mm; Dice {r['dice']:.2f}{'' if ok else ', below the threshold: not used'}). "
+                                     f"Greyscale: guide image ({data[m]['guide_name']}, log scale); white: outline of the warped atlas "
+                                     "brain; coloured lines: the atlas regions compared in MS08 (key). Scale bar, 1 mm.")
+        reg_tab = pd.DataFrame(rows)
+        summary["registered_ok"] = int(reg_tab["ok"].sum()) if len(reg_tab) else 0
+        summary["sections"] = int(len(reg_tab))
+    for m in modes:
+        out = run.step_dir(None, m)
+        px = data[m]["px"]
         reg = pd.DataFrame({"sample_id": px["sample_id"], "whole": px["core"]}, index=px.index)
         regions = [{"name": "whole", "kind": "whole", "label": "Whole section"}]
         if "territory" in px and method in ("territories", "atlas"):
             reg["territory"] = np.where(px["core"], px["territory"], "")
             for t in sorted(px["territory"].unique(), key=lambda t: int(t[1:])):
                 regions.append({"name": t, "kind": "territory", "label": f"Territory {t}"})
-        reg_rows = []
         if method == "atlas":
-            import anndata as ad
-            a = ad.read_h5ad(run.prev("MS05_normalize", m, "matrix_norm.h5ad"))
-            ann = pd.read_csv(run.prev("MS04_annotate", m, "annotations.csv"), index_col=0, keep_default_na=False)
-            ann["is_isotope"] = ann["is_isotope"].astype(str) == "True"
-            vals, gname = guide_values(run, m, np.asarray(a.X), a.var_names, ann, px.loc[a.obs_names] if set(a.obs_names) <= set(px.index) else px)
-            log.info(f"[{m}] guide image: {gname}")
-            px_um = float((design.get("pixel_size_um") or {}).get(m) or 50)
-            res = atlas.res
-            b0 = float(R.get("bregma_ccf_ap_mm", 5.40))
-            lo_b, hi_b = R.get("ap_search_bregma_mm", [-1.3, -2.5])
-            step = float(R.get("ap_step_mm", 0.1))
-            bvals = np.arange(min(lo_b, hi_b), max(lo_b, hi_b) + 1e-9, step)
-            ap_idx = sorted({int(round((b0 - b) * 1000 / res)) for b in bvals})
-            groups = {k: atlas.ids_under(v) for k, v in (R.get("atlas_regions") or {}).items()}
-            reg["atlas"] = ""
-            obs = a.obs
-            for sid in obs["sample_id"].unique():
-                sel = (obs["sample_id"] == sid).to_numpy()
-                img = pixels.section_image(obs, np.log1p(vals), sid, pad=2)
-                tissue = np.isfinite(img)
-                guide = np.nan_to_num(img)
-                r = register.register_section(guide, tissue, atlas, ap_idx, list(R.get("try_rotations_deg", [0, 90, 180, 270])),
-                                              px_um, float(R.get("bspline_grid_mm", 1.0)), int(R.get("bspline_iterations", 100)), log)
-                ok = r.get("ok") and r["dice"] >= float(R.get("min_dice", 0.8))
-                reg_rows.append({"sample_id": sid, "ok": bool(ok), "dice": r.get("dice"), "ap_index": r.get("ap_index"),
-                                 "rotation": r.get("rotation"), "bspline": r.get("bspline_used"),
-                                 "scale_section_vs_atlas": r.get("scale_section_vs_atlas")})
-                log.info(f"[{m}] {sid}: Dice {r.get('dice', float('nan')):.2f}" + ("" if ok else " (below regions.min_dice: atlas regions not used)"))
-                if not ok:
-                    continue
-                labs = r["labels"]
-                x, y = obs["x"].to_numpy()[sel], obs["y"].to_numpy()[sel]
-                lab_px = labs[y - y.min() + 2, x - x.min() + 2].astype(np.int64)
-                names = np.array([""] * len(lab_px), dtype=object)
-                for gname_, ids in groups.items():
-                    hit = np.isin(lab_px, list(ids)) & (names == "")
-                    names[hit] = gname_
-                idx = obs.index[sel]
-                common = reg.index.intersection(idx)
-                reg.loc[common, "atlas"] = pd.Series(names, index=idx).loc[common].where(reg.loc[common, "whole"], "")
-                fig, ax = plt.subplots(figsize=(3, 3))
-                ax.imshow(guide, cmap="Greys_r")
-                ax.contour(labs > 0, levels=[0.5], colors=[figs.OKABE_ITO[1]], linewidths=0.8)
-                for k_, ids in enumerate(groups.values()):
-                    ax.contour(np.isin(labs, list(ids)), levels=[0.5], colors=[figs.OKABE_ITO[(k_ + 2) % 8]], linewidths=0.6)
-                ax.set_title(f"{sid}: Dice {r['dice']:.2f}", fontsize=7)
-                figs.image_axes(ax)
-                figs.save(fig, out / "figures" / f"registration_{sid}.png")
+            ids = np.array([fits.get(s, {}).get("lab", {}).get((x, y), 0) for s, x, y in zip(px["sample_id"], px["x"], px["y"])])
+            names = np.full(len(px), "", dtype=object)
+            for gname_, gid in groups.items():
+                hit = np.isin(ids, list(gid)) & (names == "")
+                names[hit] = gname_
+            reg["atlas"] = np.where(px["core"], names, "")
+            reg["atlas_id"] = ids
             for gname_ in groups:
                 if (reg["atlas"] == gname_).any():
                     regions.append({"name": gname_, "kind": "atlas", "label": gname_.replace("_", " ")})
-            pd.DataFrame(reg_rows).to_csv(out / "registration.csv", index=False)
-        # pixel counts per region and section
+            reg_tab.assign(mode=m).to_csv(out / "registration.csv", index=False)
+            _atlas_figure(out, px, reg, groups, design, (design.get("pixel_size_um") or {}).get(m))
         for rg in regions:
-            col = {"whole": "whole", "territory": "territory", "atlas": "atlas"}[rg["kind"]]
-            sel = reg[col] if rg["kind"] == "whole" else reg[col] == rg["name"]
-            rg["pixels_per_section"] = reg[sel].groupby("sample_id").size().to_dict()
+            sel = reg["whole"] if rg["kind"] == "whole" else reg["territory" if rg["kind"] == "territory" else "atlas"] == rg["name"]
+            rg["pixels_per_section"] = {k: int(v) for k, v in reg[sel].groupby("sample_id").size().items()}
         reg.to_csv(out / "regions.csv.gz", index_label="pixel")
         run.write_json({"method": method, "regions": regions}, out / "regions.json")
         log.info(f"[{m}] {len(regions)} regions: {', '.join(r['name'] for r in regions)}")
-        summary[m] = {"regions": len(regions), "registered_ok": int(sum(r["ok"] for r in reg_rows)) if reg_rows else None}
+        summary[m] = {"regions": len(regions)}
     run.write_json(summary, run.step_dir() / "summary.json")
     run.provenance({"regions": R, "method": method})
+
+
+def _atlas_figure(out, px, reg, groups, design, px_um):
+    names = list(groups)
+    code = {n: i for i, n in enumerate(names)}
+    rank = {design.get("control"): 0, design.get("case"): 1}
+    first = px.drop_duplicates("sample_id").set_index("sample_id")
+    order = sorted(first.index, key=lambda s: (rank.get(first.loc[s, "group"], 9), s))
+    nr, nc = figs.grid(len(order), 6)
+    fig, axes = plt.subplots(nr, nc, figsize=(figs.FULL, figs.FULL / nc * nr + 0.4), squeeze=False)
+    cmap = plt.get_cmap("tab10")
+    for ax, sid in zip(axes.flat, order):
+        v = reg["atlas"].map(lambda n: code.get(n, np.nan)).astype(float).to_numpy()
+        img = pixels.section_image(px, v, sid)
+        bg = pixels.section_image(px, np.zeros(len(px)), sid)
+        ax.imshow(np.ma.masked_invalid(bg), cmap="Greys", vmin=0, vmax=4)
+        ax.imshow(np.ma.masked_invalid(img), cmap=cmap, vmin=-0.5, vmax=9.5)
+        ax.set_title(f"{sid} ({first.loc[sid, 'group']})", fontsize=6)
+        figs.image_axes(ax)
+    for ax in list(axes.flat)[len(order):]:
+        ax.axis("off")
+    figs.scalebar(axes[0, 0], px_um, color="black")
+    fig.legend([plt.Rectangle((0, 0), 1, 1, color=cmap(code[n])) for n in names], [n.replace("_", " ") for n in names],
+               ncol=min(8, len(names)), loc="lower center", fontsize=6, bbox_to_anchor=(0.5, -0.02))
+    figs.save(fig, out / "figures" / "atlas_regions.png",
+              legend="Allen mouse brain atlas regions assigned to each section's pixels after registration (grey: tissue "
+                     "outside the listed regions, or sections whose registration did not pass the Dice threshold). "
+                     "Sections ordered by group. Scale bar, 1 mm.")
 
 
 if __name__ == "__main__":
