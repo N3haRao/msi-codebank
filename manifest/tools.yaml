@@ -1,7 +1,7 @@
 # What the spatial lipidomics code bank does, for people and for the copilot.
 # The copilot may change PARAMETERS (config/default_params.yaml) but never the methods.
 code_bank: msi-codebank
-version: 0.1.0
+version: 0.2.0
 data_type: spatial_lipidomics
 description: >
   MALDI mass spectrometry imaging (imzML) of tissue sections, any tissue, any number of sections
@@ -13,7 +13,7 @@ entry_point: scripts/run_msi.py
 defaults_file: config/default_params.yaml
 tests: tests/
 install: install/install_msi.sh
-environment: "$COPILOT_HOME/envs/msi (Python venv, requirements.txt)"
+environment: "$COPILOT_HOME/envs/msi (Python 3.13 venv, requirements.txt); reference data in $COPILOT_HOME/cache/msi (scripts/setup_references.py --all)"
 command_examples:
   - 'python scripts/run_msi.py --config params.yaml'
   - 'python scripts/run_msi.py --sample_sheet sheet.csv --set "modes={negative: {polarity: negative, analyte: lipid}}" --set design.control=WT'
@@ -51,7 +51,8 @@ parameters:
   sample_sheet:                     {type: path, required: true, description: "CSV, one row per section: sample_id, group, imzml_<mode> (+ section, slide, ...)"}
   data_dir:                         {type: path, default: null, description: "imzML paths are relative to this (default: the sheet's folder)"}
   modes:                            {type: map, default: {negative: {polarity: negative, analyte: lipid}}, description: "one entry per acquisition; key matches imzml_<key> in the sheet"}
-  tissue_type:                      {type: enum, values: [brain, other], default: other, description: "brain switches on the brain extras (atlas regions, published brain lipidome evidence)"}
+  species:                          {type: string, default: auto, description: "auto = sample sheet column 'species'; mouse + brain turns on the Allen atlas regions"}
+  tissue_type:                      {type: string, default: auto, description: "auto = sample sheet column 'tissue' (brain regions count as brain)"}
   design.control:                   {type: string, default: null}
   design.case:                      {type: string, default: null}
   design.pair_by:                   {type: string, default: auto, description: "auto | slide | none | a sheet column"}
@@ -70,6 +71,7 @@ parameters:
   spatial.merge_log2:               {type: number, default: 0.4}
   regions.method:                   {type: enum, values: [auto, whole, territories, atlas], default: auto}
   regions.atlas_regions:            {type: map}
+  regions.ap_search_bregma_mm:      {type: "auto | [from, to]", default: auto, description: "auto searches the whole brain"}
   differential.fdr_alpha:           {type: number, default: 0.05}
   differential.min_replicates:      {type: integer, default: 3}
   differential.peak_family:         {type: enum, values: [annotated_or_structured, all], default: annotated_or_structured}
@@ -79,4 +81,6 @@ outputs:
   methods: MS10_report/methods.md
   tables: ["MS09_figures/<mode>/tables/peaks_whole.csv", "MS09_figures/<mode>/tables/peaks_all_regions.csv", "MS09_figures/<mode>/tables/classes.csv", "MS09_figures/<mode>/tables/sections.csv"]
   figures: ["MS02_tissue_qc/<mode>/figures/sections_<file>.png", "MS06_spatial/<mode>/figures/territories.png", "MS09_figures/<mode>/figures/*.png"]
+  figure_index: "MS09_figures/<mode>/figures/index.json (file, kind, source data) + legends.md + source_data/*.csv"
+  supplementary: "MS09_figures/<mode>/tables/supplementary_tables.xlsx"
   ion_images: "MS09_figures/<mode>/ion_images.npz (x, y, section, sections, groups, peaks, labels, mz, scale_max, values uint8)"
