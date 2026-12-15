@@ -61,15 +61,23 @@ def main():
         tab = a.obs.groupby("sample_id", observed=True)[[f"sf_{k}" for k in ("tic", "rms", "median")]].median()
         tab["group"] = a.obs.groupby("sample_id", observed=True)["group"].first()
         tab.to_csv(out / "size_factors.csv")
-        fig, ax = plt.subplots(figsize=(max(4, 0.35 * len(tab) + 2), 3))
+        fig, ax = plt.subplots(figsize=(min(figs.FULL, max(figs.SINGLE, (0.12 * len(tab) + 0.6))), figs.SINGLE * 0.6))
         order = tab.sort_values(["group"]).index
-        data = [np.log2(a.obs.loc[a.obs["sample_id"] == s, f"sf_{meth}"]) for s in order]
-        ax.boxplot(data, showfliers=False, tick_labels=list(order))
-        ax.axhline(0, color="k", lw=0.5)
+        gcol = figs.group_colors(sorted(tab["group"].unique()))
+        data = [np.log2(a.obs.loc[a.obs["sample_id"] == s_, f"sf_{meth}"]) for s_ in order]
+        bp = ax.boxplot(data, showfliers=False, tick_labels=list(order), patch_artist=True, widths=0.6,
+                        medianprops=dict(color="k", lw=0.8), boxprops=dict(lw=0.5), whiskerprops=dict(lw=0.5),
+                        capprops=dict(lw=0.5))
+        for patch, s_ in zip(bp["boxes"], order):
+            patch.set_facecolor(gcol[tab.loc[s_, "group"]])
+            patch.set_alpha(0.6)
+        ax.axhline(0, color="k", lw=0.4)
         ax.set_ylabel(f"log2 {meth.upper()} size factor")
-        ax.tick_params(axis="x", rotation=60, labelsize=6)
-        ax.set_title(f"Per-pixel size factors by section ({m})")
-        figs.save(fig, out / "figures" / "size_factors.png")
+        ax.tick_params(axis="x", rotation=60, labelsize=5)
+        figs.save(fig, out / "figures" / "size_factors.png", source=tab.reset_index(),
+                  legend=f"Per-pixel {meth.upper()} size factors (log2, relative to the median pixel) by section, coloured by "
+                         f"group ({m} mode). Boxes, interquartile range; whiskers, 1.5 x IQR. A section far from the others "
+                         "had more or less signal overall (coating, tissue thickness, instrument drift).")
         log.info(f"[{m}] normalised {a.n_obs} pixels x {a.n_vars} peaks by {meth}")
         summary[m] = {"method": meth, "pixels": int(a.n_obs), "dropped": int(bad.sum())}
     run.write_json(summary, run.step_dir() / "summary.json")
