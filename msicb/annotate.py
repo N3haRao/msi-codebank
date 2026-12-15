@@ -72,7 +72,9 @@ def build_lipid_library(lmsd: pd.DataFrame | None = None, log=None) -> pd.DataFr
 
 
 def build_metabolite_library(ctx, log) -> pd.DataFrame:
-    which = ctx.get("annotation.metabolite_db", "curated")
+    which = ctx.get("annotation.metabolite_db", "auto")
+    if which == "auto":       # HMDB when it is cached on this server, else the curated list
+        which = "hmdb" if (ctx.cache_root / "hmdb" / "hmdb.parquet").exists() else "curated"
     cur = pd.read_csv(REF / "metabolites_curated.csv").fillna({"tag": ""})
     cur = cur.rename(columns={"class": "lipid_class"})
     cur["source"] = "curated"
