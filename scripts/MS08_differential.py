@@ -8,9 +8,11 @@ then the paired or unpaired tests of msicb/de.py. Features tested:
   classes  sum of the named peaks of each lipid class (ambiguous across classes left out)
   ratios   class ratios from differential.ratios, within each section and region
 significant = q < differential.fdr_alpha (moderated test when differential.moderated).
-For the whole section, log2fc_<method> / p_<method> repeat the test under the other
-normalisations (normalization.methods): a hit that only holds under TIC may be a side effect
-of other abundant ions changing the TIC.
+In every region, log2fc_<method> / p_<method> repeat the test under the other normalisations
+(normalization.methods). normalisation_check = "differs" marks significant peaks whose change under
+median normalisation is less than half as large or in the other direction: possibly a side effect
+of other abundant ions changing the TIC (when a lipid that dominates a region goes down, everything
+else there looks up). Check those before reporting them.
 
 Writes per mode: results_peaks.csv, results_classes.csv, unit_values.csv.gz (the per-section
 values every test used), summary in summary.json.
@@ -55,6 +57,7 @@ def main():
         out = run.step_dir(None, m)
         a = ad.read_h5ad(p)
         X = np.asarray(a.X, np.float64)
+        raw = np.asarray(a.layers["raw"], np.float64)
         ann = pd.read_csv(run.prev("MS04_annotate", m, "annotations.csv"), index_col=0, keep_default_na=False)
         ann["is_isotope"] = ann["is_isotope"].astype(str) == "True"
         ann["ambiguous"] = ann["ambiguous"].astype(str) == "True"
@@ -93,16 +96,17 @@ def main():
             res = res.join(ann[["mz", "label", "annotation", "adduct", "lipid_class", "is_isotope", "ambiguous", "ppm_error"]])
             # the same comparison under the other normalisations (whole section only): a result
             # that holds only under TIC can be a side effect of other ions changing the TIC
-            if rg["kind"] == "whole":
-                raw = np.asarray(a.layers["raw"], np.float64)
-                for alt in [x for x in (run.get("normalization.methods") or []) if x != a.uns.get("normalization")]:
-                    sf = a.obs[f"sf_{alt}"].to_numpy()
-                    ok = mask & np.isfinite(sf) & (sf > 0)
-                    Ma, _ = de.unit_means(raw / np.where(sf > 0, sf, 1)[:, None], units, ok, min_px, a.var_names)
-                    La = np.log2(Ma + de.pseudocount(Ma))
-                    ra = de.compare(La, info, control, case, pairs, min_reps, prior)
-                    res[f"log2fc_{alt}"] = ra["log2fc"].to_numpy()
-                    res[f"p_{alt}"] = ra[pcol].to_numpy()
+            # the same comparison under the other normalisations, in every region: a result that holds
+            # only under TIC can be a side effect of other abundant ions changing the TIC (e.g. a lipid that
+            # dominates white matter going down makes everything else there look up)
+            for alt in [x for x in (run.get("normalization.methods") or []) if x != a.uns.get("normalization")]:
+                sf = a.obs[f"sf_{alt}"].to_numpy()
+                ok = mask & np.isfinite(sf) & (sf > 0)
+                Ma, _ = de.unit_means(raw / np.where(np.isfinite(sf) & (sf > 0), sf, 1)[:, None], units, ok, min_px, a.var_names)
+                La = np.log2(Ma + de.pseudocount(Ma))
+                ra = de.compare(La, info, control, case, pairs, min_reps, prior)
+                res[f"log2fc_{alt}"] = ra["log2fc"].reindex(res.index).to_numpy()
+                res[f"p_{alt}"] = ra[pcol].reindex(res.index).to_numpy()
             res["in_family"] = fam.reindex(res.index).fillna(False).to_numpy() & res["tested"].to_numpy()
             res["q"] = np.nan
             res.loc[res["in_family"], "q"] = de.bh(res.loc[res["in_family"], pcol])
@@ -139,6 +143,12 @@ def main():
             P["p"] = P[pcol]
             P["significant"] = P["q"] < alpha
             P["large_effect"] = P["log2fc"].abs() >= big
+            if "log2fc_median" in P:
+                # significant under TIC, but under median normalisation the change is less than half as big or
+                # in the other direction: possibly a normalisation side effect, check before reporting
+                fc, fm = P["log2fc"], P["log2fc_median"]
+                dep = P["significant"] & ((np.sign(fm) != np.sign(fc)) | (fm.abs() < 0.5 * fc.abs()))
+                P["normalisation_check"] = np.where(P["significant"], np.where(dep, "differs", "consistent"), "")
             P.index.name = "peak_id"
             P.reset_index().to_csv(out / "results_peaks.csv", index=False)
         Cr = pd.concat(cls_rows) if cls_rows else pd.DataFrame()
@@ -156,9 +166,15 @@ def main():
                  f"{int(whole['in_family'].sum()) if len(whole) else 0} peaks in the FDR family, {ns} with q < {alpha}; "
                  f"{int(P['significant'].sum()) if len(P) else 0} significant across {P['region'].nunique() if len(P) else 0} regions"
                  + (f"; classes: {int(Cr['significant'].sum())} significant" if len(Cr) else ""))
+        if len(P) and "normalisation_check" in P and (P["normalisation_check"] == "differs").any():
+            nd = P[P["normalisation_check"] == "differs"]
+            log.warning(f"[{m}] {len(nd)} significant results ({nd['region'].nunique()} regions) shrink or reverse under median "
+                        "normalisation (normalisation_check = differs): likely a TIC side effect of another abundant ion "
+                        f"changing; e.g. {', '.join((nd['label'] + ' in ' + nd['region']).head(4))}")
         summary[m] = {"test": "paired" if pairs else "unpaired", "p_column": pcol,
                       "regions": int(P["region"].nunique()) if len(P) else 0,
                       "significant_peaks_whole": ns,
+                      "normalisation_dependent": int((P.get("normalisation_check", pd.Series(dtype=str)) == "differs").sum()) if len(P) else 0,
                       "significant_peaks_any_region": int(P.loc[P["significant"], "label"].nunique()) if len(P) else 0,
                       "significant_classes_whole": int(Cr[(Cr["region"] == "whole") & Cr["significant"]].shape[0]) if len(Cr) else 0}
     run.write_json(summary, run.step_dir() / "summary.json")
