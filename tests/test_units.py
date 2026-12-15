@@ -132,3 +132,30 @@ def test_lipidmaps_cache_is_used(tmp_path):
     got = refdb.cached_table(SimpleNamespace(cache_root=tmp_path), "lipidmaps")
     lib2 = annotate.build_lipid_library(got)
     assert lib2["in_lmsd"].sum() >= 3 and not lib2["in_lmsd"].all()
+
+
+def test_species_and_tissue_from_sheet_or_params():
+    df = sheet_df([{"sample_id": "a", "group": "c", "species": "Mus musculus", "tissue": "Hippocampus"},
+                   {"sample_id": "b", "group": "k", "species": "mouse", "tissue": "hippocampus"}])
+    ctx, notes = sheet.resolve_context(df, "auto", "auto")
+    assert ctx == {"species": "mouse", "tissue_type": "brain"}
+    ctx2, _ = sheet.resolve_context(df, "rat", "kidney")          # parameters win over the sheet
+    assert ctx2 == {"species": "rat", "tissue_type": "kidney"}
+    ctx3, notes3 = sheet.resolve_context(sheet_df([{"sample_id": "a", "species": "mouse"},
+                                                   {"sample_id": "b", "species": "human"}]), "auto", "auto")
+    assert ctx3["species"] == "unknown" and any("several values" in n for n in notes3)
+
+
+def test_figures_are_saved_for_publication(tmp_path):
+    import json
+
+    from msicb import figs
+    from msicb.figs import plt
+    fig, ax = plt.subplots(figsize=(figs.SINGLE, figs.SINGLE * 0.6))
+    ax.plot([0, 1], [0, 1])
+    figs.save(fig, tmp_path / "f.png", legend="A test legend.", source=pd.DataFrame({"x": [0, 1]}))
+    assert (tmp_path / "f.png").exists() and (tmp_path / "f.pdf").exists()
+    assert b"/FontFile2" in (tmp_path / "f.pdf").read_bytes() or b"TrueType" in (tmp_path / "f.pdf").read_bytes()
+    assert (tmp_path / "source_data" / "f.csv").exists()
+    assert json.loads((tmp_path / "legends.json").read_text())["f.png"] == "A test legend."
+    assert "A test legend." in (tmp_path / "legends.md").read_text()
