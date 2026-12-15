@@ -87,6 +87,12 @@ def main():
         if design["case"] and nmin < need:
             warnings.append(f"Only {nmin} {design['unit']} in the smallest group: below {need}, groups are described but not tested.")
         design["pixel_size_um"] = pixel
+        ctx, cnotes = sheet.resolve_context(df, run.get("species"), run.get("tissue_type"))
+        design.update(ctx)
+        design["notes"] += cnotes
+        if ctx["species"] == "mouse" and ctx["tissue_type"] == "brain":
+            design["notes"].append("Mouse brain: sections will be registered to the Allen mouse brain atlas (MS07) "
+                                   "and lipid names scored against published mouse brain lipidomes (MS04).")
         for n in design["notes"]:
             log.info(n)
     df.to_csv(out / "sample_sheet.csv", index=False)
