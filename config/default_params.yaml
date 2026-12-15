@@ -71,7 +71,7 @@ annotation:
   ppm_fallback: 5
   lipidmaps_filter: true     # keep class-rule compositions only if LIPID MAPS has the formula (when cached)
   second_pass: true          # unnamed peaks: all of LIPID MAPS / SwissLipids (when cached)
-  metabolite_db: curated     # curated | hmdb (when cached)
+  metabolite_db: auto        # auto = HMDB when cached (setup_references.py), else the curated list | curated | hmdb
   max_candidates_reported: 5
   adducts:
     negative: ["[M-H]-"]
@@ -108,9 +108,12 @@ annotation:
   brain_evidence: auto
   brain_molar_fraction: 0.8
 
-# Tissue type, for the brain extras (atlas regions, brain evidence). brain | other
-tissue_type: other
-species: mouse
+# Species and tissue switch on the brain extras: for MOUSE BRAIN the sections are registered to the
+# Allen mouse brain atlas (MS07) and lipid names are scored against published mouse brain lipidomes
+# (MS04). auto = read from the sample sheet columns `species` and `tissue` (every section must agree),
+# otherwise unknown. Or set them: species: mouse | human | rat | ...; tissue_type: brain | kidney | ...
+species: auto
+tissue_type: auto
 
 normalization:
   for_stats: tic             # tic | rms | median | none: what MS08 tests on
@@ -134,13 +137,19 @@ regions:
   # Where MS08 compares groups:
   #   whole        whole sections only
   #   territories  whole sections + each MS06 territory
-  #   atlas        whole sections + Allen mouse brain regions (brain extras; needs the atlas cached)
-  #   auto         atlas when tissue_type is brain and the atlas is cached, else territories
+  #   atlas        whole sections + territories + Allen mouse brain regions (coronal sections)
+  #   auto         atlas for mouse brain, else territories
   method: auto
   atlas_source: brainglobe
   atlas_name: allen_mouse_25um
+  download_atlas: true       # fetch the atlas (~5 MB) on first use if setup_references.py --atlas was not run
+  atlas_plane: coronal       # only coronal sections are registered; sagittal sections use territories
   bregma_ccf_ap_mm: 5.40
-  ap_search_bregma_mm: [-1.30, -2.50]
+  # Where along the brain (front to back) to look, in mm from bregma (+ anterior). auto = the whole
+  # brain: a coarse pass every ap_coarse_mm, then a fine pass every ap_step_mm around the best level.
+  # Give [from, to] to restrict it, e.g. [-1.3, -2.5] around the dorsal hippocampus.
+  ap_search_bregma_mm: auto
+  ap_coarse_mm: 0.5
   ap_step_mm: 0.10
   try_rotations_deg: [0, 90, 180, 270]
   bspline_grid_mm: 1.0
@@ -152,7 +161,10 @@ regions:
     hippocampus: ["HPF"]
     thalamus: ["TH"]
     striatum: ["STR"]
+    hypothalamus: ["HY"]
+    midbrain: ["MB"]
     cerebellum: ["CB"]
+    olfactory: ["OLF"]
 
 differential:
   min_pixels_per_unit: 20    # a section/region with fewer pixels is left out
