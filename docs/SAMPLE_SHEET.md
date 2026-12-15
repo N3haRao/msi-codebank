@@ -10,6 +10,7 @@ CSV (or tab-separated), **one row per tissue section**.
 | `section` | when a file holds several sections | 1..n: position of the section in the file, counted **top to bottom** (sections stacked) or **left to right** (side by side), as the image is stored in the file |
 | `slide` | no | The glass slide. When every slide carries one section of each group, groups are compared within slides (paired) |
 | `animal` (any name) | no | Set `design.replicate_column: animal` when an animal has several sections; they are averaged before testing |
+| `species`, `tissue` | no, but recommended | e.g. `mouse` and `brain` (synonyms such as `Mus musculus` or `hippocampus` are understood). **Mouse + brain switches on the Allen atlas regions automatically.** Every row must agree; can also be set in the parameters (`species`, `tissue_type`) |
 | anything else | no | Kept and shown (sex, batch, age, ...), not used in the model |
 
 Example, four slides with one control and one knockout section each (paired):
