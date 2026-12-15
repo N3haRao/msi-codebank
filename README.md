@@ -5,8 +5,10 @@ files to group comparisons, figures and a methods paragraph. It is the spatial l
 of [Omics Copilot](https://github.com/N3haRao/omics-copilot): the copilot sets **parameters**,
 the methods stay as written and tested here.
 
-It works on any tissue and any number of sections per slide. Mouse brain gets extras: Allen
-atlas regions and evidence from published brain lipidomes.
+It works on any tissue and any number of sections per slide. **Mouse brain is recognised
+automatically** (sample sheet columns `species` and `tissue`, or the parameters): every section is then
+registered to the Allen mouse brain atlas, with no position to give, and groups are compared in white
+matter, cortex, hippocampus, thalamus and the other atlas regions as well.
 
 ## What it does
 
@@ -29,10 +31,11 @@ every test uses one value per section (or per animal) and region.
 ## Install
 
 ```bash
-bash install/install_msi.sh            # Python venv in $COPILOT_HOME/envs/msi (or ./envs/msi)
-MSI_BRAIN_EXTRAS=1 bash install/install_msi.sh   # + the Allen atlas client
-python scripts/setup_references.py --lipidmaps --swisslipids   # optional lipid databases
-python scripts/setup_references.py --atlas                     # optional, brain extras (~1 GB)
+bash install/install_msi.sh       # Python 3.13 env in $COPILOT_HOME/envs/msi (fetched with uv if the machine's
+                                  # Python is older), then the reference data into $COPILOT_HOME/cache/msi:
+                                  # LIPID MAPS, SwissLipids, HMDB and the Allen mouse brain atlas
+python scripts/setup_references.py --status          # what is cached
+python scripts/setup_references.py --hmdb_file structures.zip   # HMDB, downloaded in a browser (its site blocks scripts)
 ```
 
 ## Run
@@ -59,6 +62,15 @@ tissue_type: brain
 The sample sheet has one row per tissue section; see [docs/SAMPLE_SHEET.md](docs/SAMPLE_SHEET.md).
 Rerun from a step with other settings: `python scripts/run_msi.py --resume runs/<run> --from MS06_spatial --set spatial.merge_log2=0.3`.
 
+## Figures and tables
+
+Every figure is publication-ready: PNG (300 dpi) and PDF (vector, editable text), sized for journal
+columns, with its legend in `figures/legends.md` and the plotted numbers in
+`figures/source_data/<figure>.csv`. `tables/supplementary_tables.xlsx` holds every results table with
+a sheet describing each column. On the Omics Copilot site the same data are drawn as interactive
+charts (hover for names, sortable tables, an ion image viewer); `figures/index.json` tells the site
+which data belong to which figure.
+
 ## Output
 
 Each run is a folder `runs/<date-time>_<name>/` with `params.yaml` (everything used), one folder
@@ -71,6 +83,7 @@ and the reasoning behind each choice.
 
 ```bash
 python -m pytest -q tests        # ~2 minutes: unit tests + full runs on synthetic data with planted effects
+MSI_TEST_CACHE=$COPILOT_HOME/cache/msi python -m pytest -q tests   # + mouse brain on the real atlas (~5 more minutes)
 ```
 
 The synthetic data plant known changes (ceramide x2, BMP/PG x1.8, HexCer x1.6, a sulfatide down
