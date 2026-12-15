@@ -87,6 +87,15 @@ class Run:
             cur = cur[k]
         return default if cur is None else cur
 
+    def context(self) -> dict:
+        """Species and tissue as MS01 resolved them (params, else the sheet), lower case."""
+        d = self.read_json(self.dir / "MS01_validate_inputs" / "design.json", {}) or {}
+        sp = d.get("species") or self.get("species") or "unknown"
+        ti = d.get("tissue_type") or self.get("tissue_type") or "unknown"
+        sp, ti = str(sp).lower(), str(ti).lower()
+        return {"species": "unknown" if sp == "auto" else sp, "tissue_type": "unknown" if ti == "auto" else ti,
+                "mouse_brain": sp in ("mouse", "mus musculus") and ti == "brain"}
+
     @property
     def modes(self) -> list[str]:
         return list((self.params.get("modes") or {}).keys())
