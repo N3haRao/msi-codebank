@@ -23,7 +23,9 @@ def main():
     g = run.get
     pk = package_versions(["leidenalg", "igraph", "SimpleITK", "matplotlib"])
     modes = [m for m in run.modes if m in S["MS03_peaks"]]
-    tissue = "mouse brain" if str(g("tissue_type", "other")).lower() == "brain" else "tissue"
+    cx = run.context()
+    tissue = f"{cx['species']} {cx['tissue_type']}" if cx["species"] != "unknown" and cx["tissue_type"] != "unknown" \
+        else ("brain" if cx["tissue_type"] == "brain" else "tissue")
     lines = [f"# Methods: spatial lipidomics (MALDI-MSI), code bank {CODE_BANK_VERSION}", ""]
     n = design.get("n_per_group", {})
     lines.append("## Design")
@@ -54,19 +56,28 @@ def main():
                      + ". 13C isotope peaks were flagged and left out of the statistics.")
         lines.append("")
     sp = S["MS06_spatial"]
+    nmf_ks = ", ".join(f"k = {v.get('nmf_k')} ({m})" for m, v in sp.items() if isinstance(v, dict))
     lines.append(f"Intensities were normalised per pixel by {str(g('normalization.for_stats')).upper()} "
                  f"(total ion current without matrix ions). Spatial structure was measured by Moran's I on a "
                  f"{g('spatial.morans_k')}-nearest-pixel graph within each section. Non-negative matrix factorisation "
-                 f"({', '.join(f'k = {v.get('nmf_k')} ({m})' for m, v in sp.items() if isinstance(v, dict))}) on log intensities gave "
+                 f"({nmf_ks}) on log intensities gave "
                  "tissue components; territories were found by Leiden clustering of the spatially smoothed component "
                  f"activities of control pixels, clusters differing by less than {g('spatial.merge_log2')} log2 were merged, "
                  "and every pixel was assigned by its nearest neighbours.")
     reg = S["MS07_regions"].get("method", "territories")
+    atlas_txt = ""
+    if reg == "atlas":
+        ok, tot = S["MS07_regions"].get("registered_ok", 0), S["MS07_regions"].get("sections", 0)
+        atlas_txt = (f" Each section was registered to the Allen mouse brain atlas (coronal): its front-to-back level was "
+                     f"searched over the whole brain (every {g('regions.ap_coarse_mm')} mm with four starting rotations, "
+                     f"then every {g('regions.ap_step_mm')} mm), fitted by affine and B-spline transforms (SimpleITK, "
+                     f"mutual information) to a white-matter lipid image; {ok} of {tot} sections passed the Dice "
+                     f">= {g('regions.min_dice')} overlap check and contributed to the atlas regions.")
     lines.append("")
     lines.append("## Statistics")
     lines.append(f"Groups were compared in the whole section (edge pixels removed){' and in each territory' if reg != 'whole' else ''}"
-                 f"{' and in Allen mouse brain atlas regions after registration of each section' if reg == 'atlas' else ''}. "
-                 "Within each region, each section's pixels were averaged to one value per peak, log2 transformed, and "
+                 f"{', and in Allen mouse brain atlas regions' if reg == 'atlas' else ''}."
+                 + atlas_txt + " Within each region, each section's pixels were averaged to one value per peak, log2 transformed, and "
                  + ("the case-minus-control difference within each pair was tested with an empirical-Bayes moderated paired "
                     "t-test (limma-style variance shrinkage; a plain paired t-test when fewer than 20 peaks were tested)"
                     if design.get("paired") else
@@ -75,14 +86,28 @@ def main():
                  + f". P values were adjusted by Benjamini-Hochberg within each mode and region over annotated or spatially "
                  f"structured peaks; q < {g('differential.fdr_alpha')} was called significant. Lipid class totals "
                  "(sum of the named species of each class) were tested the same way. Fold changes were also computed under "
-                 "RMS and median normalisation as a check.")
+                 "RMS and median normalisation in every region; significant results whose change under median normalisation "
+                 "was less than half as large, or reversed, are flagged (normalisation_check), since TIC normalisation makes "
+                 "every other lipid in a region appear to rise when an abundant one falls.")
     lines.append("")
     lines.append("## Results in brief")
     for m in modes:
         d = S["MS08_differential"].get(m, {})
         lines.append(f"- {m}: {d.get('significant_peaks_whole', 0)} peaks significant in the whole section; "
                      f"{d.get('significant_peaks_any_region', 0)} distinct peaks significant in at least one region; "
-                     f"{d.get('significant_classes_whole', 0)} lipid classes in the whole section.")
+                     f"{d.get('significant_classes_whole', 0)} lipid classes in the whole section"
+                     + (f"; {d['normalisation_dependent']} significant result{'s' if d['normalisation_dependent'] != 1 else ''} "
+                        "flagged as normalisation-dependent."
+                        if d.get("normalisation_dependent") else "."))
+    dbs = sorted({d for v in S["MS04_annotate"].values() if isinstance(v, dict) for d in v.get("databases", [])})
+    regs = S["MS07_regions"]
+    lines += ["", "## Reference data",
+              "Lipid compositions generated from class rules with exact formulas (code bank reference/lipid_classes.yaml)"
+              + (f"; {'; '.join(dbs)}." if dbs else "; no external lipid database was cached on this server.")]
+    if regs.get("method") == "atlas":
+        lines.append(f"Allen Mouse Brain Common Coordinate Framework (CCF v3, 25 um, via brainglobe-atlasapi); "
+                     f"{regs.get('registered_ok', 0)} of {regs.get('sections', 0)} sections registered (Dice >= "
+                     f"{g('regions.min_dice')}).")
     lines += ["", "## Software", f"msi code bank {CODE_BANK_VERSION}; " + ", ".join(f"{k} {v}" for k, v in pk.items()) + "."]
     if val.get("warnings"):
         lines += ["", "## Warnings from input checks", *[f"- {w}" for w in val["warnings"]]]
