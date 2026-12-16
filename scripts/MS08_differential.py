@@ -56,8 +56,9 @@ def main():
             continue
         out = run.step_dir(None, m)
         a = ad.read_h5ad(p)
-        X = np.asarray(a.X, np.float64)
-        raw = np.asarray(a.layers["raw"], np.float64)
+        X = np.asarray(a.X)
+        raw = np.asarray(a.layers["raw"])
+        del a.layers["raw"]
         ann = pd.read_csv(run.prev("MS04_annotate", m, "annotations.csv"), index_col=0, keep_default_na=False)
         ann["is_isotope"] = ann["is_isotope"].astype(str) == "True"
         ann["ambiguous"] = ann["ambiguous"].astype(str) == "True"
@@ -102,7 +103,7 @@ def main():
             for alt in [x for x in (run.get("normalization.methods") or []) if x != a.uns.get("normalization")]:
                 sf = a.obs[f"sf_{alt}"].to_numpy()
                 ok = mask & np.isfinite(sf) & (sf > 0)
-                Ma, _ = de.unit_means(raw / np.where(np.isfinite(sf) & (sf > 0), sf, 1)[:, None], units, ok, min_px, a.var_names)
+                Ma, _ = de.unit_means(raw, units, ok, min_px, a.var_names, divide_by=sf)
                 La = np.log2(Ma + de.pseudocount(Ma))
                 ra = de.compare(La, info, control, case, pairs, min_reps, prior)
                 res[f"log2fc_{alt}"] = ra["log2fc"].reindex(res.index).to_numpy()
