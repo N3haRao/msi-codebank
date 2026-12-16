@@ -66,7 +66,9 @@ class PpmGrid:
         keep = (ks >= 0) & (ks < self.n)
         ks, seg = ks[keep], seg[keep]
         t = (self.centers[ks] - m0[seg]) / (m1[seg] - m0[seg])
-        acc += np.bincount(ks, weights=y0[seg] + t * (y1[seg] - y0[seg]), minlength=self.n)
+        # each grid point lies between at most one pair of neighbouring data points, so ks has no repeats and a
+        # plain indexed add is exact (and far cheaper than a grid-sized bincount for every spectrum)
+        acc[ks] += y0[seg] + t * (y1[seg] - y0[seg])
 
 
 # ---------------------------------------------------------------------------------------
