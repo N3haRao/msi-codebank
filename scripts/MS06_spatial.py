@@ -61,8 +61,19 @@ def main():
         sp = sp.join(ann[["label", "lipid_class", "is_isotope"]])
         sp.to_csv(out / "spatial_peaks.csv")
         MI.to_csv(out / "morans_i_by_section.csv")
-        # NMF on a balanced pixel sample
+        # NMF on a balanced pixel sample, using the spatially structured peaks (unstructured ones are mostly
+        # chemical noise: they only blur the components and slow the fit); at most spatial.nmf_max_features
         feat = ~ann.loc[a.var_names, "is_isotope"].to_numpy()
+        structured = feat & sp.loc[a.var_names, "structured"].to_numpy(bool)
+        kmax_cfg = int(S.get("nmf_k_range", [4, 10])[1])
+        if structured.sum() > kmax_cfg:
+            feat = structured
+        cap = int(S.get("nmf_max_features", 500))
+        if feat.sum() > cap:
+            keep = sp.loc[a.var_names[feat], "morans_i"].nlargest(cap).index
+            feat = np.isin(a.var_names, keep)
+        log.info(f"[{m}] NMF on {int(feat.sum())} peaks (non-isotope, "
+                 f"{'spatially structured' if structured.sum() > kmax_cfg else 'few are structured, so the most structured'})")
         V = L[:, feat]
         scale = np.percentile(V, 99, axis=0)
         scale[scale <= 0] = 1
@@ -76,8 +87,10 @@ def main():
         kmin = min(int(S.get("nmf_k_range", [4, 10])[0]), kmax)
         errs = {}
         if kk == "auto":
+            # the number of components is chosen on a smaller sample (the elbow does not need every pixel)
+            ks = samp if len(samp) <= 10000 else np.sort(rng.choice(samp, 10000, replace=False))
             for kq in range(kmin, kmax + 1):
-                mdl, _, _ = spatial.seeded_nmf(V[samp], kq, int(S.get("nmf_max_iter", 400)), seed)
+                mdl, _, _ = spatial.seeded_nmf(V[ks], kq, int(S.get("nmf_max_iter", 400)), seed)
                 errs[kq] = float(mdl.reconstruction_err_)
             kk = spatial.choose_k(errs)
         kk = int(min(int(kk), kmax))
