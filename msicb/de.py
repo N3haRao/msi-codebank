@@ -146,10 +146,15 @@ def compare(L: pd.DataFrame, info: pd.DataFrame, control: str, case: str, pairs:
     return out
 
 
-def unit_means(X: np.ndarray, units: np.ndarray, mask: np.ndarray, min_pixels: int, feats) -> tuple[pd.DataFrame, pd.Series]:
-    """(units x features) mean over the pixels in mask; NaN where a unit has < min_pixels."""
+def unit_means(X: np.ndarray, units: np.ndarray, mask: np.ndarray, min_pixels: int, feats,
+               divide_by: np.ndarray | None = None) -> tuple[pd.DataFrame, pd.Series]:
+    """(units x features) mean over the pixels in mask; NaN where a unit has < min_pixels.
+    divide_by: per-pixel size factors to divide by first (only the masked pixels are copied)."""
     u = units[mask]
-    df = pd.DataFrame(X[mask], index=u, columns=feats).groupby(level=0).mean()
+    Xm = X[mask].astype(np.float64)       # only the masked pixels, in double precision
+    if divide_by is not None:
+        Xm /= divide_by[mask][:, None]
+    df = pd.DataFrame(Xm, index=u, columns=feats).groupby(level=0).mean()
     n = pd.Series(u).value_counts()
     df.loc[n[n < min_pixels].index.intersection(df.index)] = np.nan
     return df, n
