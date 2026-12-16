@@ -1,14 +1,18 @@
-"""Registering MSI sections to an Allen CCF coronal slice, and turning that into region masks.
+"""Registering MSI sections to an Allen CCF slice (coronal or sagittal), and turning that into region masks.
 
 The idea, step by step, for one section:
   1. FIXED image = the section, at MSI pixel size. Either a lipid image with clear anatomy
      (a sulfatide/HexCer peak, which lights up white matter) or the optical TIFF if you
      gave one for this slide.
-  2. MOVING image = an atlas coronal slice, rendered as a "pseudo lipid image": white matter
+  2. MOVING image = an atlas slice, rendered as a "pseudo lipid image": white matter
      bright (1.0), grey matter dim (0.35), outside 0. Resampled to the MSI pixel size.
-  3. For each candidate AP level (around Bregma -1.58 to -2.18) and starting rotation:
-     moments-based start, similarity transform (rotate, scale, shift), then a full affine.
-     We keep the AP level / rotation with the best normalized cross-correlation.
+     Coronal slices are taken front to back (AP); sagittal slices from the midline outwards
+     (one hemisphere: the brain is near-symmetric), and also mirrored, since a sagittal
+     section can be mounted facing either way.
+  3. For each candidate slice and starting rotation: moments-based start, similarity
+     transform (rotate, scale, shift), then a full affine. We keep the slice / rotation
+     with the best normalized cross-correlation. With plane "auto", coronal and sagittal
+     slices compete in the same search, so the plane need not be known.
      Mutual information is the metric during the fit, so it doesn't matter whether the
      guide image has white matter bright or dark (TIFFs often have it dark).
   4. On the best one, a B-spline (non-linear) step on top of the affine, to soak up local
@@ -57,6 +61,25 @@ class Atlas:
     def coronal(self, ap_index: int) -> np.ndarray:
         ap_index = int(np.clip(ap_index, 0, self.annotation.shape[0] - 1))
         return np.asarray(self.annotation[ap_index])
+
+    def sagittal(self, ml_index: int) -> np.ndarray:
+        """(DV, AP): dorsal at the top, anterior on the left."""
+        ml_index = int(np.clip(ml_index, 0, self.annotation.shape[2] - 1))
+        return np.asarray(self.annotation[:, :, ml_index]).T
+
+    def slice(self, plane: str, index: int, flip: bool = False) -> np.ndarray:
+        lab = self.sagittal(index) if plane == "sagittal" else self.coronal(index)
+        return lab[:, ::-1] if flip else lab
+
+    @property
+    def midline(self) -> int:
+        return self.annotation.shape[2] // 2
+
+    def position_mm(self, plane: str, index: int, bregma_ccf_ap_mm: float = 5.40) -> float:
+        """Coronal: mm from bregma (+ anterior). Sagittal: mm lateral of the midline."""
+        if plane == "sagittal":
+            return abs(index - self.midline) * self.res / 1000
+        return bregma_ccf_ap_mm - index * self.res / 1000
 
 
 def load_atlas(ctx, log) -> Atlas | None:
@@ -188,10 +211,11 @@ def resample(sitk, moving_np, fixed_shape, tfm, nearest: bool):
     return arr.astype(np.int64) if nearest else arr
 
 
-def register_section(guide: np.ndarray, tissue: np.ndarray, atlas: Atlas, ap_indices: list[int],
+def register_section(guide: np.ndarray, tissue: np.ndarray, atlas: Atlas, ap_indices: list,
                      rotations: list[float], pixel_um: float, bspline_grid_mm: float, bspline_iters: int,
                      log=None, bspline: bool = True) -> dict:
-    """guide: 2D float image of ONE section (0 outside), tissue: its boolean mask."""
+    """guide: 2D float image of ONE section (0 outside), tissue: its boolean mask.
+    ap_indices: coronal AP indices, or (plane, index, flip) candidates."""
     import SimpleITK as sitk
     # one thread: SimpleITK's multithreaded metric sums are not added in a fixed order, so the
     # optimizer can end a little differently from run to run. Single-threaded = reproducible.
@@ -201,8 +225,10 @@ def register_section(guide: np.ndarray, tissue: np.ndarray, atlas: Atlas, ap_ind
     fixed = sitk.GetImageFromArray(g)
     best = None
     tried = []
-    for ap in ap_indices:
-        lab = atlas.coronal(ap)
+    cands = [c if isinstance(c, tuple) else ("coronal", int(c), False) for c in ap_indices]
+    for plane, idx, flip in cands:
+        ap = idx
+        lab = atlas.slice(plane, idx, flip)
         lab_s = to_msi_scale(lab, atlas.res, pixel_um, order=0)
         lab_c, (r0, c0) = crop_to_content(lab_s, pad=3)      # same crop for labels and image
         mov_np = pseudo_image(atlas, lab_c)
@@ -212,14 +238,14 @@ def register_section(guide: np.ndarray, tissue: np.ndarray, atlas: Atlas, ap_ind
                 tfm = _register_affine(sitk, fixed, moving, rot)
             except Exception as e:
                 if log:
-                    log.info(f"   AP {ap} rot {rot}: affine failed ({e})")
+                    log.info(f"   {plane} {idx} rot {rot}: affine failed ({e})")
                 continue
             warped = resample(sitk, mov_np, g.shape, tfm, nearest=False)
             score = ncc(g, warped, tissue | (warped > 0))
-            tried.append({"ap_index": ap, "rotation": rot, "ncc": score})
+            tried.append({"plane": plane, "index": idx, "flip": flip, "rotation": rot, "ncc": score})
             if best is None or score > best["ncc"]:
-                best = {"ap_index": ap, "rotation": rot, "ncc": score, "affine": tfm, "moving": mov_np,
-                        "labels": lab_c}
+                best = {"plane": plane, "index": idx, "flip": flip, "ap_index": ap, "rotation": rot, "ncc": score,
+                        "affine": tfm, "moving": mov_np, "labels": lab_c}
     if best is None:
         return {"ok": False, "reason": "all affine fits failed", "tried": tried}
 
@@ -236,8 +262,7 @@ def register_section(guide: np.ndarray, tissue: np.ndarray, atlas: Atlas, ap_ind
     bs_ok = False
     if not bspline:
         lab_aff = resample(sitk, best["labels"].astype(np.float64), g.shape, best["affine"], nearest=True)
-        return {"ok": True, "ap_index": best["ap_index"], "rotation": best["rotation"], "ncc_affine": best["ncc"],
-                "dice": dice(tissue, lab_aff > 0), "tried": tried}
+        return {"ok": True, **_where(best), "ncc_affine": best["ncc"], "dice": dice(tissue, lab_aff > 0), "tried": tried}
     try:
         grid_px = bspline_grid_mm * 1000 / pixel_um
         final = _register_bspline(sitk, fixed, sitk.GetImageFromArray(best["moving"]), best["affine"],
@@ -254,10 +279,14 @@ def register_section(guide: np.ndarray, tissue: np.ndarray, atlas: Atlas, ap_ind
     if d_aff > d + 0.02:      # B-spline made it worse: keep the affine one
         lab_w, d, bs_ok = lab_aff, d_aff, False
         img_w = resample(sitk, best["moving"], g.shape, best["affine"], nearest=False)
-    return {"ok": True, "ap_index": best["ap_index"], "rotation": best["rotation"], "ncc_affine": best["ncc"],
+    return {"ok": True, **_where(best), "ncc_affine": best["ncc"],
             "ncc_final": ncc(g, img_w, tissue | (img_w > 0)), "dice": d, "dice_affine": d_aff,
             "bspline_used": bs_ok, "scale_section_vs_atlas": scale, "labels": lab_w, "warped_image": img_w,
             "tried": tried}
+
+
+def _where(best: dict) -> dict:
+    return {k: best[k] for k in ("plane", "index", "flip", "rotation")} | {"ap_index": best["index"] if best["plane"] == "coronal" else None}
 
 
 def wm_gm_from_guide(guide: np.ndarray, tissue: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
@@ -282,27 +311,49 @@ def brain_ap_range(atlas: Atlas, min_fraction: float = 0.25) -> tuple[int, int]:
     return int(ok[0]), int(ok[-1])
 
 
+def brain_ml_range(atlas: Atlas, min_fraction: float = 0.25) -> tuple[int, int]:
+    """Sagittal (ML) indices of ONE hemisphere, from the midline out, whose slice holds at least
+    min_fraction of the largest sagittal slice's brain area."""
+    ann = np.asarray(atlas.annotation)
+    area = (ann > 0).transpose(2, 0, 1).reshape(ann.shape[2], -1).sum(axis=1)
+    mid = atlas.midline
+    ok = [i for i in range(mid, ann.shape[2]) if area[i] >= min_fraction * area.max()]
+    return (mid, ok[-1]) if ok else (mid, mid)
+
+
+def plane_range(atlas: Atlas, plane: str) -> tuple[int, int]:
+    return brain_ml_range(atlas) if plane == "sagittal" else brain_ap_range(atlas)
+
+
 def search_and_register(guide: np.ndarray, tissue: np.ndarray, atlas: Atlas, rotations: list[float],
                         pixel_um: float, bspline_grid_mm: float, bspline_iters: int, log=None,
-                        ap_indices: list[int] | None = None, coarse_mm: float = 0.5, fine_mm: float = 0.1) -> dict:
-    """Find the section's AP level without being told where to look, then register it.
+                        ap_indices: list[int] | None = None, coarse_mm: float = 0.5, fine_mm: float = 0.1,
+                        plane: str = "coronal") -> dict:
+    """Find where in the brain the section comes from without being told, then register it.
 
-    Coarse pass: every coarse_mm along the whole brain, every starting rotation, affine only.
-    Fine pass: every fine_mm within one coarse step of the best level, the best rotation, then
-    the B-spline step. ap_indices given = skip the search and try exactly those levels.
+    plane: coronal, sagittal or auto (both compete). Coarse pass: every coarse_mm through the
+    brain (sagittal: one hemisphere, plain and mirrored), every starting rotation, affine only.
+    Fine pass: every fine_mm within one coarse step of the best slice, the best rotation and
+    mirroring, then the B-spline step. ap_indices given = coronal, exactly those levels.
     """
     if ap_indices:
         return register_section(guide, tissue, atlas, ap_indices, rotations, pixel_um, bspline_grid_mm,
                                 bspline_iters, log)
-    lo, hi = brain_ap_range(atlas)
+    planes = ["coronal", "sagittal"] if plane == "auto" else [plane]
     step = max(1, int(round(coarse_mm * 1000 / atlas.res)))
-    coarse = list(range(lo, hi + 1, step))
+    coarse = []
+    for pl in planes:
+        lo, hi = plane_range(atlas, pl)
+        for i in range(lo, hi + 1, step):
+            coarse += [(pl, i, False), (pl, i, True)] if pl == "sagittal" else [(pl, i, False)]
     c = register_section(guide, tissue, atlas, coarse, rotations, pixel_um, bspline_grid_mm, bspline_iters, log,
                          bspline=False)
     if not c.get("ok"):
         return c
+    lo, hi = plane_range(atlas, c["plane"])
     fstep = max(1, int(round(fine_mm * 1000 / atlas.res)))
-    fine = sorted({int(np.clip(a, lo, hi)) for a in range(c["ap_index"] - step, c["ap_index"] + step + 1, fstep)})
-    r = register_section(guide, tissue, atlas, fine, [c["rotation"]], pixel_um, bspline_grid_mm, bspline_iters, log)
+    fine = sorted({int(np.clip(a, lo, hi)) for a in range(c["index"] - step, c["index"] + step + 1, fstep)})
+    r = register_section(guide, tissue, atlas, [(c["plane"], i, c["flip"]) for i in fine], [c["rotation"]], pixel_um,
+                         bspline_grid_mm, bspline_iters, log)
     r["coarse_tried"] = c["tried"]
     return r
