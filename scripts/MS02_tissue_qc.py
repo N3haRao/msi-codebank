@@ -56,8 +56,11 @@ def main():
             r = SlideReader(run.data_path(frow["file"]), log)
             stype = frow.get("spectrum_type", "profile")
             lo, hi = float(frow["mz_min"]), float(frow["mz_max"])
-            mx = qc.matrix_ions(run.get("acquisition.matrix_formula"), D["polarity"], lo, hi)
-            mlo, mhi = spectra.ppm_windows(mx["mz"].to_numpy(float), search)
+            mx = qc.matrix_ions(qc.matrix_for(run, m), D["polarity"], lo, hi)
+            ist = qc.internal_standard_ions(run.get("internal_standards"), D["polarity"], lo, hi)
+            # matrix ions and sprayed internal standards cover the glass too: left out of the tissue signal
+            bg_mz = np.concatenate([mx["mz"].to_numpy(float), ist["mz"].to_numpy(float)])
+            mlo, mhi = spectra.ppm_windows(bg_mz, search)
             tic, win = spectra.stream_pixel_sums(r, mlo, mhi, chunk, log, every)
             msum = win.sum(axis=1) if win.shape[1] else np.zeros(r.n)
             nonmatrix = np.clip(tic - msum, 0, None)
@@ -160,7 +163,8 @@ def main():
         if missing:
             log.warning(f"[{m}] sections not found or too small (left out): {', '.join(missing)}")
     run.write_json(summary, run.step_dir() / "summary.json")
-    run.provenance({"tissue": T, "qc": Q, "matrix_formula": run.get("acquisition.matrix_formula")})
+    run.provenance({"tissue": T, "qc": Q, "matrix": {m: qc.matrix_for(run, m) for m in run.modes},
+                    "internal_standards": run.get("internal_standards")})
 
 
 def _figures(run, out, key, fname, r, tic, msum, nonmatrix, lab_img, rows, gc, gcol, axis, means, px_um, mx):
