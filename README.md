@@ -7,8 +7,12 @@ the methods stay as written and tested here.
 
 It works on any tissue and any number of sections per slide. **Mouse brain is recognised
 automatically** (sample sheet columns `species` and `tissue`, or the parameters): every section is then
-registered to the Allen mouse brain atlas, with no position to give, and groups are compared in white
-matter, cortex, hippocampus, thalamus and the other atlas regions as well.
+registered to the Allen mouse brain atlas, coronal or sagittal, with no plane or position to give, and
+groups are compared in white matter, cortex, hippocampus, thalamus and the other atlas regions as well.
+
+Raw (profile) Orbitrap exports of several GB per file are read without loading them: tested on four
+8-9 GB files (about 20,000 pixels and 38,000 points per pixel each), the whole analysis took about
+15 minutes with at most 2.7 GB of memory.
 
 ## What it does
 
