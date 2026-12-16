@@ -9,6 +9,9 @@ cache_dir: null             # LIPID MAPS / SwissLipids / atlas downloads (defaul
 
 # One entry per acquisition (ion mode / analyte). The sheet has a column imzml_<name> for each.
 # polarity: negative | positive. analyte: lipid | metabolite (metabolite adds the small-molecule list).
+# matrix (optional): this mode's matrix when the modes used different ones, e.g.
+#   negative: {polarity: negative, analyte: lipid, matrix: norharmane}
+#   positive: {polarity: positive, analyte: lipid, matrix: DHB}
 modes:
   negative: {polarity: negative, analyte: lipid}
 
@@ -26,9 +29,16 @@ design:
 
 acquisition:
   pixel_size_um: null        # null = from the imzML header; else a number (used for scale bars and areas)
-  # Matrix compound, for removing its ions from the tissue signal and flagging them.
-  # DAN C10H10N2 | DHB C7H6O4 | CHCA C10H7NO3 | 9-AA C13H10N2 | norharmane C11H8N2 | null (none)
+  # Matrix compound, for removing its ions from the tissue signal and flagging them; a name or a formula:
+  # DAN C10H10N2 | DHB C7H6O4 | CHCA C10H7NO3 | 9-AA C13H10N2 | norharmane C11H8N2 | null (none).
+  # Used by every mode that does not name its own (modes.<mode>.matrix).
   matrix_formula: null
+
+# Internal standards sprayed over the sections (for quantitative MSI): their peaks are set aside like matrix
+# ions (not tissue lipids, never reported as changes) and listed in MS03 internal_standards_found.csv.
+# null = none | splash_msi (Avanti MSI SPLASH, 13 classes; reference/internal_standards.yaml) | a list of
+# {name, polarity, adduct, mz} or {name, polarity, adduct, formula, deuterium}.
+internal_standards: null
 
 tissue:
   signal: nonmatrix_tic      # nonmatrix_tic | tic: the per-pixel signal used to find tissue
@@ -126,6 +136,7 @@ spatial:
   nmf_k: auto                # auto (4..10 by reconstruction error) or a number
   nmf_k_range: [4, 10]
   nmf_max_iter: 1000
+  nmf_max_features: 500      # NMF uses the spatially structured peaks, at most this many (highest Moran's I)
   territories: true          # cluster pixels on NMF activities into tissue territories (Leiden)
   smooth_neighbours: 8       # NMF activities averaged with this many nearest pixels before clustering (0 = off)
   leiden_resolution: 0.4
@@ -137,17 +148,18 @@ regions:
   # Where MS08 compares groups:
   #   whole        whole sections only
   #   territories  whole sections + each MS06 territory
-  #   atlas        whole sections + territories + Allen mouse brain regions (coronal sections)
+  #   atlas        whole sections + territories + Allen mouse brain regions (coronal or sagittal sections)
   #   auto         atlas for mouse brain, else territories
   method: auto
   atlas_source: brainglobe
   atlas_name: allen_mouse_25um
   download_atlas: true       # fetch the atlas (~5 MB) on first use if setup_references.py --atlas was not run
-  atlas_plane: coronal       # only coronal sections are registered; sagittal sections use territories
+  atlas_plane: auto          # coronal, sagittal, or auto (both are tried; the better fit wins)
   bregma_ccf_ap_mm: 5.40
-  # Where along the brain (front to back) to look, in mm from bregma (+ anterior). auto = the whole
-  # brain: a coarse pass every ap_coarse_mm, then a fine pass every ap_step_mm around the best level.
-  # Give [from, to] to restrict it, e.g. [-1.3, -2.5] around the dorsal hippocampus.
+  # Where in the brain to look. auto = the whole brain (sagittal: one hemisphere, plain and mirrored):
+  # a coarse pass every ap_coarse_mm, then a fine pass every ap_step_mm around the best slice.
+  # For coronal sections, give [from, to] in mm from bregma (+ anterior) to restrict it, e.g.
+  # [-1.3, -2.5] around the dorsal hippocampus (this also fixes the plane to coronal).
   ap_search_bregma_mm: auto
   ap_coarse_mm: 0.5
   ap_step_mm: 0.10
@@ -164,6 +176,8 @@ regions:
     hypothalamus: ["HY"]
     midbrain: ["MB"]
     cerebellum: ["CB"]
+    hindbrain: ["HB"]
+    pallidum: ["PAL"]
     olfactory: ["OLF"]
 
 differential:
