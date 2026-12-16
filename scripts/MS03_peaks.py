@@ -89,7 +89,8 @@ def main():
         if not len(var):
             run.fail(f"[{m}] no peaks found in at least {need} sections: lower peaks.snr or peaks.min_section_fraction.")
         # matrix ions
-        mx = qc.matrix_ions(run.get("acquisition.matrix_formula"), run.mode_def(m)["polarity"], 0, 1e9)
+        pol = run.mode_def(m)["polarity"]
+        mx = qc.matrix_ions(qc.matrix_for(run, m), pol, 0, 1e9)
         var["is_matrix"] = False
         var["matrix_ion"] = ""
         for _, x in mx.iterrows():
@@ -98,6 +99,16 @@ def main():
                 hit = (np.abs(var["mz"] - t) / t * 1e6) <= max(align, 5)
                 var.loc[hit, "is_matrix"] = True
                 var.loc[hit, "matrix_ion"] = f"{x['name']}" + (f" M+{iso}" if iso else "")
+        # sprayed internal standards: not tissue lipids; set aside (with their 13C isotopes), but listed
+        ist = qc.internal_standard_ions(run.get("internal_standards"), pol)
+        var["is_internal_standard"] = False
+        var["internal_standard"] = ""
+        for _, x in ist.iterrows():
+            for iso in (0, 1, 2):
+                t = x.mz + iso * chem.C13_SHIFT
+                hit = (np.abs(var["mz"] - t) / t * 1e6) <= max(align, 5)
+                var.loc[hit, "is_internal_standard"] = True
+                var.loc[hit, "internal_standard"] = f"{x['name']} {x['adduct']}" + (f" M+{iso}" if iso else "")
         # windows
         if P.get("window", "fwhm") == "fwhm" and not binned and var["fwhm_ppm"].notna().any():
             half = 0.5 * float(P.get("window_fwhm_factor", 1.0)) * var["fwhm_ppm"].fillna(var["fwhm_ppm"].median())
@@ -111,7 +122,7 @@ def main():
         var["lo"], var["hi"] = lo, hi
         if len(var) > int(P.get("max_peaks", 3000)):
             keep = var["median_height"].rank(ascending=False) <= int(P.get("max_peaks", 3000))
-            var = var[keep | var["is_matrix"]].reset_index(drop=True)
+            var = var[keep | var["is_matrix"] | var["is_internal_standard"]].reset_index(drop=True)
             lo, hi = var["lo"].to_numpy(), var["hi"].to_numpy()
         # 4. integrate
         Xs, obs_parts, off_sum, off_n = [], [], np.zeros(len(var)), 0
@@ -159,9 +170,19 @@ def main():
         var["frac_pixels"] = (X > thr).mean(axis=0)
         minf = float(P.get("min_pixel_fraction", 0.01))
         drop_rare = var["frac_pixels"] < minf
-        keep = ~(drop_rare | var["is_matrix"])
-        log.info(f"[{m}] {len(var)} consensus peaks: {int(var['is_matrix'].sum())} matrix ions set aside, "
-                 f"{int((drop_rare & ~var['is_matrix']).sum())} above background in < {minf:.0%} of pixels; {int(keep.sum())} kept")
+        aside = var["is_matrix"] | var["is_internal_standard"]
+        keep = ~(drop_rare | aside)
+        log.info(f"[{m}] {len(var)} consensus peaks: {int(var['is_matrix'].sum())} matrix ions and "
+                 f"{int(var['is_internal_standard'].sum())} internal-standard ions set aside, "
+                 f"{int((drop_rare & ~aside).sum())} above background in < {minf:.0%} of pixels; {int(keep.sum())} kept")
+        isd = var[var["is_internal_standard"]]
+        if len(isd):
+            isd[["mz", "internal_standard", "n_sections", "tissue_mean", "off_tissue_mean", "frac_pixels"]].to_csv(
+                out / "internal_standards_found.csv", index=False)
+        if len(ist):
+            found = {n.split(" M+")[0] for n in isd["internal_standard"]}
+            log.info(f"[{m}] internal standards found: {len(found)} of {len(ist)} ions ("
+                     + ", ".join(sorted(found)) + ")" if found else f"[{m}] none of the {len(ist)} internal-standard ions was found")
         var.to_csv(out / "peaks_all.csv", index_label="peak_index")
         v = var[keep].reset_index(drop=True)
         v.index = [f"mz_{x:.4f}" for x in v["mz"]]
@@ -184,11 +205,12 @@ def main():
         axes[1].set_xlabel("Tissue pixels above background (fraction)"); axes[1].set_ylabel("Peaks")  # noqa: E702
         figs.panel_labels(axes)
         figs.save(fig, out / "figures" / "peak_overview.png",
-                  source=var[["mz", "median_height", "n_sections", "frac_pixels", "off_on_ratio", "is_matrix", "matrix_ion"]],
+                  source=var[["mz", "median_height", "n_sections", "frac_pixels", "off_on_ratio", "is_matrix", "matrix_ion", "is_internal_standard", "internal_standard"]],
                   legend=f"Consensus peak list ({m} mode). (a) Median height on section mean spectra of the {len(v)} peaks kept "
                          f"(blue) and the matrix ions set aside (purple). (b) Fraction of tissue pixels in which each kept peak "
                          f"is above background (3 x its off-tissue mean).")
         summary[m] = {"peaks": int(len(v)), "pixels": int(X.shape[0]), "matrix_ions": int(var["is_matrix"].sum()),
+                      "internal_standard_ions": int(var["is_internal_standard"].sum()), "matrix_formula": qc.matrix_for(run, m),
                       "align_ppm": align, "recalibrated": recal}
     run.write_json(summary, run.step_dir() / "summary.json")
     run.provenance({"peaks": P})
