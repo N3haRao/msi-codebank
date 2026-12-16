@@ -19,15 +19,19 @@ SHexCer 42:2;O2 x0.55 in the core only, PC 36:1 [M+K]+ x1.5 (positive mode). Eve
 also varies by ~10% from section to section on its own (biological variation). Every file gets its
 own m/z offset (1.5-4 ppm) and intensity scale, every section its own animal-to-animal noise.
 
---brain: the sections are real coronal slices of the Allen mouse brain atlas (needs the atlas cached:
-scripts/setup_references.py --atlas) around bregma -1.8 mm, slightly rotated, at 100 um pixels, as
+--brain: the sections are real slices of the Allen mouse brain atlas (needs the atlas cached:
+scripts/setup_references.py --atlas), coronal around bregma -1.8 mm (or --plane sagittal: about 1.2 mm
+lateral, mounted facing either way), slightly rotated, at 100 um pixels, as
 centroided spectra (small files). "core" = white matter (fiber tracts), "spot" = hippocampus, and the
 sheet says species mouse, tissue brain, so the code bank registers the sections to the atlas by itself.
+--splash: the MSI SPLASH internal standards sprayed evenly over every slide (tissue and glass); params.yaml
+then says internal_standards: splash_msi, so the code bank sets them aside.
 """
 from __future__ import annotations
 
 import argparse
 import sys
+import zlib
 from pathlib import Path
 
 import numpy as np
@@ -85,13 +89,18 @@ def section_areas(rng, scale: float) -> np.ndarray:
     return a
 
 
-def brain_section_areas(atlas, rng, scale: float, pixel_um: float, bregma: float) -> np.ndarray:
-    """0 outside, 1 other brain, 2 white matter, 3 hippocampus, from an Allen coronal slice."""
+def brain_section_areas(atlas, rng, scale: float, pixel_um: float, bregma: float, plane: str = "coronal") -> np.ndarray:
+    """0 outside, 1 other brain, 2 white matter, 3 hippocampus, from an Allen slice: coronal near the
+    given bregma level, or sagittal about 1.2 mm off the midline, mounted facing either way."""
     from scipy import ndimage
 
     from msicb import register
-    ap = int(round((5.40 - bregma) * 1000 / atlas.res))
-    lab = register.to_msi_scale(atlas.coronal(ap), atlas.res, pixel_um / scale, order=0)
+    if plane == "sagittal":
+        ml = atlas.midline + int(round((1.2 + rng.normal(0, 0.08)) * 1000 / atlas.res))
+        lab = atlas.slice("sagittal", ml, flip=bool(rng.integers(2)))
+    else:
+        lab = atlas.coronal(int(round((5.40 - bregma) * 1000 / atlas.res)))
+    lab = register.to_msi_scale(lab, atlas.res, pixel_um / scale, order=0)
     lab = ndimage.rotate(lab, rng.uniform(-6, 6), reshape=True, order=0)
     a = np.zeros(lab.shape, np.uint8)
     a[lab > 0] = 1
@@ -101,7 +110,11 @@ def brain_section_areas(atlas, rng, scale: float, pixel_um: float, bregma: float
     return a[rr.min():rr.max() + 1, cc.min():cc.max() + 1]
 
 
-def ion_list(spec):
+PEAK_PPM = np.arange(-9, 10) * 1.0                          # 19 points, 1 ppm apart, around each peak
+PEAK_SHAPE = np.exp(-0.5 * (PEAK_PPM / 1.8) ** 2)             # FWHM ~4 ppm (Orbitrap at ~240,000)
+
+
+def ion_list(spec, splash=False):
     out = []
     for name, f, add, base, w, fold, where in spec["ions"]:
         mz = chem.ion_mz(f, add) if f else float(add)
@@ -112,12 +125,20 @@ def ion_list(spec):
     for a in spec["matrix"]:
         out.append(dict(name=f"DAN {a}", adduct=a, iso=0, mz=chem.ion_mz(MATRIX, a), base=300, w=None,
                         fold=1.0, where=None, matrix=True))
+    if splash:   # a sprayed internal-standard mixture: the same amount on tissue and glass (last in the list)
+        from msicb import qc
+        for _, x in qc.internal_standard_ions("splash_msi", spec["pol"], spec["lo"], spec["hi"]).iterrows():
+            out.append(dict(name=x["name"], adduct=x["adduct"], iso=0, mz=float(x["mz"]), base=120, w=None, fold=1.0,
+                            where=None, matrix=True, sprayed=True))
     return out
 
 
-def write_file(path, spec, areas, sec, case_of_sec, rng, offset_ppm, scale):
+def write_file(path, spec, areas, sec, case_of_sec, rng, offset_ppm, scale, splash=False):
     from pyimzml.ImzMLWriter import ImzMLWriter
-    lst = ion_list(spec)
+    lst = ion_list(spec, splash)
+    # the sprayed standards draw their noise from their own generator, so the tissue data are the same with or without them
+    n_own = sum(not d.get("sprayed") for d in lst)
+    rng_is = np.random.default_rng(zlib.crc32(Path(path).name.encode()))
     H, W = areas.shape
     name = {1: "outer", 2: "core", 3: "spot"}
     animal = {s: rng.normal(1, 0.08) for s in np.unique(sec[sec > 0])}
@@ -131,7 +152,7 @@ def write_file(path, spec, areas, sec, case_of_sec, rng, offset_ppm, scale):
     af, sf = areas.ravel(), sec.ravel()
     for j, ion in enumerate(lst):
         if ion["matrix"]:
-            val = np.where(sf > 0, 0.25, 1.0) * ion["base"]
+            val = (np.ones(len(sf)) if ion.get("sprayed") else np.where(sf > 0, 0.25, 1.0)) * ion["base"]
         else:
             val = np.array([ion["w"][name[a]] if a else 0.0 for a in af]) * ion["base"]
             for s in animal:
@@ -140,12 +161,14 @@ def write_file(path, spec, areas, sec, case_of_sec, rng, offset_ppm, scale):
                     hit = sel & ((af == 2) if ion["where"] == "core" else True)
                     val[hit] *= ion["fold"]
                 val[sel] *= animal[s] * bio[ion["name"] + ion["adduct"]][s]
-        I[:, j] = val * rng.gamma(20.0, 1 / 20.0, H * W) * scale
+        I[:, j] = val * (rng_is if ion.get("sprayed") else rng).gamma(20.0, 1 / 20.0, H * W) * scale
     obs = np.array([d["mz"] for d in lst]) * (1 + offset_ppm * 1e-6)
     lo, hi = spec["lo"], spec["hi"]
-    if spec["storage"] == "continuous":
-        step = np.log1p(60e-6)
+    if spec["stype"] == "profile":
+        step = np.log(hi / lo) / spec["points"] if spec.get("points") else np.log1p(60e-6)
         axis = lo * np.exp(np.arange(int(np.log(hi / lo) / step)) * step)
+    if spec.get("orbitrap"):   # background peaks (chemical noise) at fixed m/z, so the points per pixel match real files
+        bg_mz = np.sort(np.random.default_rng(1).uniform(lo, hi, spec["bg_peaks"]))
     with ImzMLWriter(str(path), mode=spec["storage"], spec_type=spec["stype"], polarity=spec["pol"],
                      mz_dtype=np.float64, intensity_dtype=np.float32) as w:
         k = 0
@@ -153,7 +176,7 @@ def write_file(path, spec, areas, sec, case_of_sec, rng, offset_ppm, scale):
             for c in range(W):
                 it_all = I[k]
                 k += 1
-                jit = obs * (1 + rng.normal(0, 1.0, len(obs)) * 1e-6)
+                jit = obs * (1 + np.concatenate([rng.normal(0, 1.0, n_own), rng_is.normal(0, 1.0, len(obs) - n_own)]) * 1e-6)
                 keep = (jit > lo) & (jit < hi)
                 if spec["stype"] == "centroid":
                     m = np.concatenate([jit[keep], np.sort(rng.uniform(lo, hi, 12))])
@@ -162,13 +185,23 @@ def write_file(path, spec, areas, sec, case_of_sec, rng, offset_ppm, scale):
                     m, it = m[o], it[o]
                     sel = it > 0.5
                     w.addSpectrum(m[sel], it[sel], (c + 1, r + 1, 1))
+                elif spec.get("orbitrap"):
+                    # Orbitrap-style processed profile: only the stretches around peaks are stored, ~1 ppm apart
+                    mu = np.concatenate([jit[keep], bg_mz])
+                    amp = np.concatenate([it_all[keep], rng.gamma(1.5, 1.0, len(bg_mz))])
+                    m = (mu[:, None] * (1 + PEAK_PPM[None, :] * 1e-6)).ravel()
+                    y = (amp[:, None] * PEAK_SHAPE[None, :]).ravel() + np.abs(rng.normal(0, 0.05, m.size))
+                    o = np.argsort(m, kind="stable")
+                    w.addSpectrum(m[o], y[o].astype(np.float32), (c + 1, r + 1, 1))
                 else:
                     sig = jit / spec["R"] / 2.3548
                     y = np.abs(rng.normal(0, 0.4, len(axis))).astype(np.float32)
                     for mu, s, a in zip(jit[keep], sig[keep], it_all[keep]):
                         i0, i1 = np.searchsorted(axis, [mu - 5 * s, mu + 5 * s])
                         y[i0:i1] += a * np.exp(-0.5 * ((axis[i0:i1] - mu) / s) ** 2)
-                    w.addSpectrum(axis, y, (c + 1, r + 1, 1))
+                    # processed storage: every pixel has its own m/z array (as Orbitrap exports do)
+                    mz_px = axis * (1 + rng.normal(0, 0.2) * 1e-6) if spec["storage"] == "processed" else axis
+                    w.addSpectrum(mz_px, y, (c + 1, r + 1, 1))
     return lst
 
 
@@ -181,8 +214,14 @@ def main():
     ap.add_argument("--groups", default="control,case")
     ap.add_argument("--seed", type=int, default=7)
     ap.add_argument("--brain", action="store_true", help="mouse brain sections from the Allen atlas (needs it cached)")
+    ap.add_argument("--plane", choices=["coronal", "sagittal"], default="coronal", help="with --brain: how the sections were cut")
     ap.add_argument("--cache_dir", help="where setup_references.py cached the atlas (default: as the code bank)")
     ap.add_argument("--pixel_um", type=float, default=None, help="pixel size (default 50, or 100 with --brain)")
+    ap.add_argument("--full_size", action="store_true",
+                    help="files the size of real Orbitrap exports (processed profile spectra: the stretches around ~2,000 "
+                         "peaks, ~38,000 points per pixel, each pixel its own m/z axis; several GB per file): for "
+                         "testing memory and run time")
+    ap.add_argument("--splash", action="store_true", help="spray the MSI SPLASH internal standards over every slide")
     a = ap.parse_args()
     px_um = a.pixel_um or (100.0 if a.brain else 50.0)
     atlas = None
@@ -222,7 +261,7 @@ def main():
         pieces = []
         for si in idx:
             scale = 0.93 if groups[si] == case else 1.0
-            pieces.append(brain_section_areas(atlas, rng, scale, px_um, -1.8 + rng.normal(0, 0.1)) if a.brain
+            pieces.append(brain_section_areas(atlas, rng, scale, px_um, -1.8 + rng.normal(0, 0.1), a.plane) if a.brain
                           else section_areas(rng, scale))
         gap = max(GAP, 3) if not a.brain else 4
         H = sum(p_.shape[0] for p_ in pieces) + (len(pieces) + 1) * gap
@@ -244,7 +283,9 @@ def main():
         for m in modes:
             p = out / "imzml" / f"slide{fi + 1}_{m}.imzML"
             spec = dict(MODES[m], storage="processed", stype="centroid", R=None) if a.brain else MODES[m]
-            lst = write_file(p, spec, areas, sec, case_of, rng, offset + (0.5 if m == "positive" else 0), scale)
+            if a.full_size:
+                spec = dict(MODES[m], storage="processed", stype="profile", lo=350.0, hi=2000.0, orbitrap=True, bg_peaks=2000)
+            lst = write_file(p, spec, areas, sec, case_of, rng, offset + (0.5 if m == "positive" else 0), scale, a.splash)
             files[m] = f"imzml/{p.name}"
             if fi == 0:
                 for d in lst:
@@ -263,6 +304,8 @@ def main():
               "modes": {m: {"polarity": MODES[m]["pol"], "analyte": "lipid"} for m in modes},
               "design": {"control": control, "case": case},
               "acquisition": {"pixel_size_um": px_um, "matrix_formula": MATRIX}}
+    if a.splash:
+        params["internal_standards"] = "splash_msi"
     if a.cache_dir:
         params["cache_dir"] = str(Path(a.cache_dir).resolve())
     (out / "params.yaml").write_text(yaml.safe_dump(params, sort_keys=False))
