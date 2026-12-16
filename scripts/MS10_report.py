@@ -40,7 +40,8 @@ def main():
         q, p, a = S["MS02_tissue_qc"].get(m, {}), S["MS03_peaks"].get(m, {}), S["MS04_annotate"].get(m, {})
         pol = run.mode_def(m).get("polarity")
         lines.append(f"**{m} ({pol} ion mode).** Tissue was separated from background by thresholding the per-pixel "
-                     f"ion current{' without matrix ions (' + str(g('acquisition.matrix_formula')) + ')' if g('acquisition.matrix_formula') else ''} "
+                     f"ion current{' without matrix ions (' + str(p.get('matrix_formula')) + ')' if p.get('matrix_formula') else ''}"
+                     f"{' and internal-standard ions' if g('internal_standards') else ''} "
                      f"(Otsu, with a lower threshold when Otsu left holes inside tissue), and multi-section acquisitions were split "
                      f"into their sections along the slide. {q.get('sections', '?')} of {q.get('sections_in_sheet', '?')} sections were found. "
                      + (f"The median calibrant mass error was {q['median_ppm']:+.1f} ppm (robust SD {q['robust_sd_raw_ppm']:.1f} ppm); "
@@ -48,7 +49,10 @@ def main():
                      + f"Peaks were picked on each section's mean spectrum (signal-to-noise >= {g('peaks.snr')}), aligned across "
                      f"sections within {p.get('align_ppm', 0):.1f} ppm and kept when found in at least "
                      f"{float(g('peaks.min_section_fraction')):.0%} of sections and above background in at least "
-                     f"{float(g('peaks.min_pixel_fraction')):.0%} of tissue pixels; matrix ions were removed. "
+                     f"{float(g('peaks.min_pixel_fraction')):.0%} of tissue pixels; matrix ions were removed"
+                     + (f", as were the {p.get('internal_standard_ions', 0)} peaks of the sprayed internal standards "
+                        f"({g('internal_standards') if isinstance(g('internal_standards'), str) else 'listed in the parameters'}) and their isotopes"
+                        if g("internal_standards") else "") + ". "
                      f"This gave {p.get('peaks')} peaks over {p.get('pixels')} tissue pixels. "
                      f"Peaks were annotated as lipid sum compositions within {a.get('tolerance_ppm', 0):.1f} ppm "
                      f"({a.get('named')} named; adducts {', '.join(g('annotation.adducts')[pol])})"
@@ -68,8 +72,12 @@ def main():
     atlas_txt = ""
     if reg == "atlas":
         ok, tot = S["MS07_regions"].get("registered_ok", 0), S["MS07_regions"].get("sections", 0)
-        atlas_txt = (f" Each section was registered to the Allen mouse brain atlas (coronal): its front-to-back level was "
-                     f"searched over the whole brain (every {g('regions.ap_coarse_mm')} mm with four starting rotations, "
+        planes = S["MS07_regions"].get("planes") or ["coronal"]
+        how = ("its front-to-back level was searched over the whole brain" if planes == ["coronal"] else
+               "its side-to-side level was searched over one hemisphere, plain and mirrored," if planes == ["sagittal"] else
+               "coronal and sagittal slices were searched over the whole brain")
+        atlas_txt = (f" Each section was registered to the Allen mouse brain atlas ({' and '.join(planes)} sections): {how} "
+                     f"(every {g('regions.ap_coarse_mm')} mm with four starting rotations, "
                      f"then every {g('regions.ap_step_mm')} mm), fitted by affine and B-spline transforms (SimpleITK, "
                      f"mutual information) to a white-matter lipid image; {ok} of {tot} sections passed the Dice "
                      f">= {g('regions.min_dice')} overlap check and contributed to the atlas regions.")
