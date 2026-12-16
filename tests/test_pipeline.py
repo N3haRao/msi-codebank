@@ -152,3 +152,44 @@ def test_mouse_brain_runs_the_atlas_by_itself(tmp_path):
     wm = P[(P["region"] == "white_matter") & (P["annotation"] == "SHexCer 42:2;O2")]
     assert wm["log2fc"].iloc[0] < -0.4                               # planted x0.55 in white matter only
     assert "Allen Mouse Brain" in (rd / "MS10_report/methods.md").read_text()
+
+
+def test_sagittal_mouse_brain_is_found_by_itself(tmp_path):
+    """Sagittal sections (some mounted mirrored); regions.atlas_plane is left at auto. Needs MSI_TEST_CACHE."""
+    import os
+
+    import pytest
+    cache = os.environ.get("MSI_TEST_CACHE")
+    if not cache or not (Path(cache) / "atlas").exists():
+        pytest.skip("set MSI_TEST_CACHE to a cache folder with the Allen atlas to run this test")
+    d = tmp_path / "sag"
+    r = run(["scripts/make_synthetic.py", "--out", str(d), "--brain", "--plane", "sagittal", "--cache_dir", cache,
+             "--modes", "negative", "--n_per_group", "3", "--pixel_um", "75"])
+    assert r.returncode == 0, r.stderr[-2000:]
+    r = run(["scripts/run_msi.py", "--config", str(d / "params.yaml"), "--outdir", str(tmp_path / "runs")])
+    assert r.returncode == 0, r.stdout[-3000:]
+    rd = next((tmp_path / "runs").iterdir())
+    reg = pd.read_csv(rd / "MS07_regions/negative/registration.csv")
+    assert (reg["plane"] == "sagittal").all() and reg["ok"].all() and reg["dice"].min() > 0.9
+    assert reg["ml_lateral_mm"].between(0.9, 1.5).all()               # planted around 1.2 mm
+    regions = {r_["name"] for r_ in json.loads((rd / "MS07_regions/negative/regions.json").read_text())["regions"]}
+    assert {"white_matter", "cortex", "cerebellum", "hindbrain"} <= regions
+    P = pd.read_csv(rd / "MS08_differential/negative/results_peaks.csv")
+    wm = P[(P["region"] == "white_matter") & (P["annotation"] == "SHexCer 42:2;O2")]
+    assert wm["log2fc"].iloc[0] < -0.4
+    assert "sagittal" in (rd / "MS10_report/methods.md").read_text()
+
+
+def test_sprayed_internal_standards_are_set_aside(tmp_path):
+    d = tmp_path / "splash"
+    assert run(["scripts/make_synthetic.py", "--out", str(d), "--splash", "--modes", "negative", "--n_per_group", "3"]).returncode == 0
+    r = run(["scripts/run_msi.py", "--config", str(d / "params.yaml"), "--outdir", str(tmp_path / "runs"), "--steps", "1,2,3,4"])
+    assert r.returncode == 0, r.stdout[-3000:]
+    rd = next((tmp_path / "runs").iterdir())
+    found = pd.read_csv(rd / "MS03_peaks/negative/internal_standards_found.csv")
+    assert found["internal_standard"].str.contains("PE 15:0-18:1\\(d7\\)").any()
+    kept = pd.read_csv(rd / "MS03_peaks/negative/peaks.csv")
+    for mz in found["mz"]:
+        assert (abs(kept["mz"] - mz) > 0.01).all()          # not among the analysed peaks
+    ann = pd.read_csv(rd / "MS04_annotate/negative/annotations.csv", keep_default_na=False)
+    assert "Cer 42:2;O2" in set(ann["annotation"])           # tissue lipids still named
