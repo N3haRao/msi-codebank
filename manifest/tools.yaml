@@ -1,7 +1,7 @@
 # What the spatial lipidomics code bank does, for people and for the copilot.
 # The copilot may change PARAMETERS (config/default_params.yaml) but never the methods.
 code_bank: msi-codebank
-version: 0.2.0
+version: 0.4.0
 data_type: spatial_lipidomics
 description: >
   MALDI mass spectrometry imaging (imzML) of tissue sections, any tissue, any number of sections
@@ -39,7 +39,7 @@ methods:
     annotation:         {method: "Exact-formula lipid class rules (reference/lipid_classes.yaml) with adduct rules, LIPID MAPS formula filter when cached, second pass on LIPID MAPS / SwissLipids; isotope and type II flags", packages: [pandas]}
     normalisation:      {method: "TIC without matrix ions (statistics); RMS and median as checks", packages: [numpy]}
     spatial:            {method: "Moran's I on k-nearest-pixel graphs; seeded NMF; Leiden on spatially smoothed NMF activities of control pixels, noise-split clusters merged, kNN label transfer", packages: [scikit-learn, leidenalg, igraph]}
-    atlas_regions:      {method: "Allen CCF coronal slice search, affine then B-spline registration to a white-matter lipid guide image (SimpleITK); Dice QC", packages: [SimpleITK, brainglobe-atlasapi]}
+    atlas_regions:      {method: "Allen CCF slice search (coronal, sagittal or both; sagittal mirrored), affine then B-spline registration to a white-matter lipid guide image (SimpleITK); Dice QC", packages: [SimpleITK, brainglobe-atlasapi]}
     group_comparison:   {method: "One value per section (or animal) per region; log2; empirical-Bayes moderated paired t (pairs = slides) or moderated two-group t (limma-style variance shrinkage; plain t with < 20 features); Benjamini-Hochberg", packages: [scipy, statsmodels]}
   not_allowed:
     - {name: pixels as replicates, detect: ["ttest_ind(pixels", "pixel-level t-test", "per-pixel test between groups"], instead: "MS08: one value per section (or animal), sections are the replicates"}
@@ -58,7 +58,9 @@ parameters:
   design.pair_by:                   {type: string, default: auto, description: "auto | slide | none | a sheet column"}
   design.replicate_column:          {type: string, default: null, description: "sheet column naming the animal when it has several sections"}
   acquisition.pixel_size_um:        {type: number, default: null}
-  acquisition.matrix_formula:       {type: string, default: null, description: "DAN C10H10N2, DHB C7H6O4, CHCA C10H7NO3, 9-AA C13H10N2, norharmane C11H8N2"}
+  acquisition.matrix_formula:       {type: string, default: null, description: "DAN C10H10N2, DHB C7H6O4, CHCA C10H7NO3, 9-AA C13H10N2, norharmane C11H8N2 (name or formula)"}
+  modes.<mode>.matrix:              {type: string, default: null, description: "this ion mode's matrix when modes differ (overrides acquisition.matrix_formula)"}
+  internal_standards:               {type: "null | splash_msi | list", default: null, description: "sprayed internal standards; their peaks are set aside"}
   tissue.split_axis:                {type: enum, values: [auto, rows, cols], default: auto}
   tissue.manual_cuts:               {type: map, default: {}}
   peaks.snr:                        {type: number, default: 5}
@@ -71,6 +73,8 @@ parameters:
   spatial.merge_log2:               {type: number, default: 0.4}
   regions.method:                   {type: enum, values: [auto, whole, territories, atlas], default: auto}
   regions.atlas_regions:            {type: map}
+  spatial.nmf_max_features:         {type: int, default: 500, description: "NMF uses the spatially structured peaks, at most this many"}
+  regions.atlas_plane:              {type: "auto | coronal | sagittal", default: auto, description: "cutting plane of the sections; auto tries both"}
   regions.ap_search_bregma_mm:      {type: "auto | [from, to]", default: auto, description: "auto searches the whole brain"}
   differential.fdr_alpha:           {type: number, default: 0.05}
   differential.min_replicates:      {type: integer, default: 3}
