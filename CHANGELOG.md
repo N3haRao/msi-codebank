@@ -1,5 +1,36 @@
 # Changelog
 
+## 0.4.0 (2026-12-16)
+- **Sagittal sections:** the Allen atlas registration now handles sagittal as well as coronal sections. The plane
+  is found from the data (`regions.atlas_plane: auto`, the new default; coronal and sagittal slices compete in one
+  search); sagittal slices are searched over one hemisphere, plain and mirrored. registration.csv gives plane,
+  position (bregma for coronal, mm lateral for sagittal) and whether the section was mirrored. New default regions
+  `hindbrain` (HB) and `pallidum` (PAL).
+- **Large raw files:** checked on Orbitrap-size processed profile files (8-9 GB, ~20,000 pixels, ~38,000 points
+  per pixel): the whole run takes ~15 minutes for four files, at most 2.7 GB of memory.
+  - MS06: NMF on the spatially structured peaks only (at most `spatial.nmf_max_features`, 500), and the number of
+    components chosen on a 10,000-pixel sample: 4 minutes -> 70 s on these files.
+  - MS08: the normalisation checks no longer copy the whole matrix (4.5 -> 2.3 GB; results identical).
+  - Profile spectra are added to the mean-spectrum grid without a grid-sized temporary per spectrum.
+- `make_synthetic.py --plane sagittal` (with `--brain`) and `--full_size` (Orbitrap-size files for testing memory
+  and run time).
+
+
+## 0.3.0 (2026-12-15)
+- **A matrix per ion mode:** `modes.<mode>.matrix` (a name such as norharmane, DHB, DAN, CHCA, 9-AA, or a formula)
+  overrides `acquisition.matrix_formula`, for acquisitions like negative mode with norharmane and positive mode
+  (MALDI-2) with DHB. Names are accepted everywhere a matrix formula was.
+- **Sprayed internal standards:** `internal_standards: splash_msi` (Avanti MSI SPLASH, 13 lipid classes;
+  reference/internal_standards.yaml, m/z checked against the published table) or a list of your own. Their peaks
+  and isotopes are set aside in MS03 (never reported as tissue lipids or changes), left out of the tissue signal
+  in MS02, and listed in `MS03_peaks/<mode>/internal_standards_found.csv`; the methods text says so.
+- `make_synthetic.py --splash` sprays the standards over the synthetic slides (with their own random draws, so the
+  tissue data are the same with or without them); new tests.
+
+### For the copilot
+- Setup can name a matrix per ion mode and the internal-standard mixture (params `modes.<mode>.matrix`,
+  `internal_standards`).
+
 ## 0.2.0 (2026-12-15)
 **Mouse brain is automatic.** When the sample sheet (columns `species`, `tissue`) or the parameters say
 mouse + brain, MS07 registers every section to the Allen mouse brain atlas with no other setting:
