@@ -1,0 +1,26 @@
+# Internal-standard mixtures sprayed over MSI sections. Their peaks are set aside (like matrix ions): they are
+# not tissue lipids, so they are neither reported as changes nor counted as tissue signal.
+#
+# Each ion: name, polarity, adduct, and either
+#   mz                                       the ion's m/z (as published), or
+#   formula (+ deuterium: number of D atoms)  the neutral molecule; the m/z is computed (chem.py)
+# tests/test_units.py recomputes the published m/z values from the formulas.
+
+splash_msi:
+  description: "Avanti MSI SPLASH internal standard mixture (#330841), 13 lipid classes (Vandenbosch et al., Anal. Chem. 2023, 95, 18719, Table 1)"
+  ions:
+    - {name: "PA 15:0-18:1(d7) IS",            polarity: negative, adduct: "[M-H]-", mz: 666.5097, formula: "C36H69O8P",   deuterium: 7}
+    - {name: "PE 15:0-18:1(d7) IS",            polarity: negative, adduct: "[M-H]-", mz: 709.5519, formula: "C38H74NO8P",  deuterium: 7}
+    - {name: "PG 15:0-18:1(d7) IS",            polarity: negative, adduct: "[M-H]-", mz: 740.5465, formula: "C39H75O10P",  deuterium: 7}
+    - {name: "PI 15:0-18:1(d7) IS",            polarity: negative, adduct: "[M-H]-", mz: 828.5625, formula: "C42H79O13P",  deuterium: 7}
+    - {name: "PS 17:0-16:1(d5) IS",            polarity: negative, adduct: "[M-H]-", mz: 751.5291, formula: "C39H74NO10P", deuterium: 5}
+    - {name: "LPE 17:0(d5) IS",                polarity: negative, adduct: "[M-H]-", mz: 471.3253, formula: "C22H46NO7P",  deuterium: 5}
+    - {name: "SHexCer d18:1/12:0 IS",          polarity: negative, adduct: "[M-H]-", mz: 722.4519, formula: "C36H69NO11S"}
+    - {name: "Hex2Cer d18:1(d7)/15:0 IS",      polarity: positive, adduct: "[M+H]+", mz: 855.6533, formula: "C45H85NO13",  deuterium: 7}
+    - {name: "Cer d18:1(d7)/18:0 IS",          polarity: positive, adduct: "[M+H]+", mz: 573.5946, formula: "C36H71NO3",   deuterium: 7}
+    - {name: "HexCer d18:1/17:0 IS",           polarity: positive, adduct: "[M+H]+", mz: 714.5878, formula: "C41H79NO8"}
+    - {name: "SM d18:1/18:1(d9) IS",           polarity: positive, adduct: "[M+H]+", mz: 738.6470, formula: "C41H81N2O6P", deuterium: 9}
+    - {name: "LPC 17:0(d5) IS",                polarity: positive, adduct: "[M+H]+", mz: 515.3868, formula: "C25H52NO7P",  deuterium: 5}
+    - {name: "PC 15:0-18:1(d7) IS",            polarity: positive, adduct: "[M+H]+", mz: 753.6134, formula: "C41H80NO8P",  deuterium: 7}
+    - {name: "PC 15:0-18:1(d7) IS",            polarity: positive, adduct: "[M+Na]+", mz: 775.5953, formula: "C41H80NO8P", deuterium: 7}
+    - {name: "PC 15:0-18:1(d7) IS",            polarity: positive, adduct: "[M+K]+",  formula: "C41H80NO8P", deuterium: 7}
