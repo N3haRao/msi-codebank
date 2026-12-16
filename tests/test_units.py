@@ -159,3 +159,35 @@ def test_figures_are_saved_for_publication(tmp_path):
     assert (tmp_path / "source_data" / "f.csv").exists()
     assert json.loads((tmp_path / "legends.json").read_text())["f.png"] == "A test legend."
     assert "A test legend." in (tmp_path / "legends.md").read_text()
+
+
+def test_internal_standard_masses_match_the_published_table():
+    """Each SPLASH ion's published m/z (Vandenbosch et al. 2023, Table 1) equals the one computed from its formula."""
+    import yaml
+
+    from msicb import REPO_ROOT, chem, qc
+    ions = yaml.safe_load((REPO_ROOT / "reference" / "internal_standards.yaml").read_text())["splash_msi"]["ions"]
+    for x in ions:
+        calc = chem.ion_mz(x["formula"], x["adduct"]) + x.get("deuterium", 0) * qc.DEUTERIUM_SHIFT
+        if x.get("mz") is not None:
+            assert abs(calc - x["mz"]) / x["mz"] * 1e6 < 0.5, x["name"]
+    neg = qc.internal_standard_ions("splash_msi", "negative")
+    pos = qc.internal_standard_ions("splash_msi", "positive", 600, 1000)
+    assert len(neg) == 7 and set(pos["adduct"]) == {"[M+H]+", "[M+Na]+", "[M+K]+"} and pos["mz"].between(600, 1000).all()
+    custom = qc.internal_standard_ions([{"name": "x", "polarity": "negative", "adduct": "[M-H]-", "mz": 500.1}], "negative")
+    assert custom["mz"].tolist() == [500.1]
+    assert qc.internal_standard_ions(None, "negative").empty
+    with pytest.raises(ValueError, match="unknown internal standard"):
+        qc.internal_standard_ions("nope", "negative")
+
+
+def test_matrix_per_mode():
+    from types import SimpleNamespace
+
+    from msicb import qc
+    params = {"negative": {"polarity": "negative", "matrix": "norharmane"}, "positive": {"polarity": "positive", "matrix": "DHB"},
+              "other": {"polarity": "negative"}}
+    run = SimpleNamespace(mode_def=lambda m: params[m], get=lambda k, d=None: "DAN" if k == "acquisition.matrix_formula" else d)
+    assert qc.matrix_for(run, "negative") == "C11H8N2" and qc.matrix_for(run, "positive") == "C7H6O4"
+    assert qc.matrix_for(run, "other") == "C10H10N2"
+    assert qc.matrix_formula("none") is None and qc.matrix_formula("C10H7NO3") == "C10H7NO3"
