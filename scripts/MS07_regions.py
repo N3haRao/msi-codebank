@@ -3,10 +3,13 @@
 Always: the whole section (edge pixels left out, tissue.erode_edge_px).
 territories (any tissue): each MS06 territory.
 atlas (mouse brain, chosen automatically when the sheet or parameters say mouse + brain):
-  each section is registered to the Allen mouse brain atlas (CCF, coronal) and its pixels get
-  the regions in regions.atlas_regions (all sub-structures included).
-  * Where along the brain: by default the whole brain is searched (coarse every 0.5 mm with four
-    starting rotations, then every 0.1 mm around the best level), so no position has to be given.
+  each section is registered to the Allen mouse brain atlas (CCF) and its pixels get the regions
+  in regions.atlas_regions (all sub-structures included).
+  * Plane: regions.atlas_plane coronal, sagittal or auto (default: both are tried and the better
+    fit wins, so the cutting plane need not be known). Sagittal slices are searched over one
+    hemisphere, plain and mirrored (a section can be mounted facing either way).
+  * Where in the brain: by default the whole brain is searched (coarse every 0.5 mm with four
+    starting rotations, then every 0.1 mm around the best slice), so no position has to be given.
   * Guide image: the strongest white-matter lipid (a sulfatide, else HexCer), else the NMF
     component with the most spatial structure. Mutual information is the fit metric, so
     whether white matter is bright or dark does not matter.
@@ -35,14 +38,22 @@ def method_for(run, log) -> str:
         return m
     cx = run.context()
     if cx["mouse_brain"]:
-        if str(run.get("regions.atlas_plane", "coronal")).lower() != "coronal":
-            log.info("mouse brain, but the sections are not coronal: atlas registration covers coronal sections "
-                     "only, so regions are the MS06 territories")
+        if plane_for(run) not in ("coronal", "sagittal", "auto"):
+            log.info(f"mouse brain, but regions.atlas_plane is {plane_for(run)}: the atlas is registered to coronal or "
+                     "sagittal sections only, so regions are the MS06 territories")
             return "territories"
         return "atlas"
     log.info(f"species {cx['species']}, tissue {cx['tissue_type']}: regions are the MS06 territories "
              "(the Allen atlas is used for mouse brain)")
     return "territories"
+
+
+def plane_for(run) -> str:
+    return str(run.get("regions.atlas_plane", "auto") or "auto").lower()
+
+
+def where_text(plane: str, pos: float) -> str:
+    return f"sagittal, {pos:.2f} mm lateral" if plane == "sagittal" else f"coronal, bregma {pos:+.2f} mm"
 
 
 class _AtlasCtx:
@@ -125,7 +136,9 @@ def main():
         b0 = float(R.get("bregma_ccf_ap_mm", 5.40))
         apr = R.get("ap_search_bregma_mm", "auto")
         ap_idx = None
+        plane = plane_for(run)
         if isinstance(apr, (list, tuple)) and len(apr) == 2:
+            plane = "coronal"
             bv = np.arange(min(apr), max(apr) + 1e-9, float(R.get("ap_step_mm", 0.1)))
             ap_idx = sorted({int(round((b0 - b) * 1000 / atlas.res)) for b in bv})
         rows = []
@@ -144,13 +157,19 @@ def main():
                 r = register.search_and_register(np.nan_to_num(img), tissue, atlas, list(R.get("try_rotations_deg", [0, 90, 180, 270])),
                                                  px_um, float(R.get("bspline_grid_mm", 1.0)), int(R.get("bspline_iterations", 100)),
                                                  log, ap_indices=ap_idx, coarse_mm=float(R.get("ap_coarse_mm", 0.5)),
-                                                 fine_mm=float(R.get("ap_step_mm", 0.1)))
+                                                 fine_mm=float(R.get("ap_step_mm", 0.1)), plane=plane)
                 ok = bool(r.get("ok")) and r["dice"] >= float(R.get("min_dice", 0.8))
-                bregma = b0 - r["ap_index"] * atlas.res / 1000 if r.get("ok") else np.nan
+                pl = r.get("plane", "coronal")
+                pos = atlas.position_mm(pl, r["index"], b0) if r.get("ok") else np.nan
+                where = where_text(pl, pos) if r.get("ok") else "not registered"
                 rows.append({"sample_id": sid, "registered_on": m, "guide": data[m]["guide_name"], "ok": ok,
-                             "dice": r.get("dice"), "ap_bregma_mm": round(bregma, 2), "rotation": r.get("rotation"),
+                             "dice": r.get("dice"), "plane": pl, "position": where,
+                             "ap_bregma_mm": round(pos, 2) if pl == "coronal" else np.nan,
+                             "ml_lateral_mm": round(pos, 2) if pl == "sagittal" else np.nan,
+                             "mirrored": bool(r.get("flip")), "rotation": r.get("rotation"),
                              "bspline": r.get("bspline_used"), "scale_section_vs_atlas": r.get("scale_section_vs_atlas")})
-                log.info(f"[{m}] {sid}: bregma {bregma:+.2f} mm, rotation {r.get('rotation')}, Dice {r.get('dice', float('nan')):.2f}"
+                log.info(f"[{m}] {sid}: {where}{', mirrored' if r.get('flip') else ''}, rotation {r.get('rotation')}, "
+                         f"Dice {r.get('dice', float('nan')):.2f}"
                          + ("" if ok else " (below regions.min_dice: atlas regions not used for this section)"))
                 x, y = obs["x"].to_numpy()[sel], obs["y"].to_numpy()[sel]
                 labs = r.get("labels") if ok else None
@@ -174,13 +193,16 @@ def main():
                     figs.image_axes(ax)
                     figs.scalebar(ax, px_um)
                     figs.save(fig, run.step_dir(None, m) / "figures" / f"registration_{sid}.png",
-                              legend=f"Section {sid} registered to the Allen mouse brain atlas (coronal, bregma "
-                                     f"{bregma:+.2f} mm; Dice {r['dice']:.2f}{'' if ok else ', below the threshold: not used'}). "
+                              legend=f"Section {sid} registered to the Allen mouse brain atlas ({where}; Dice {r['dice']:.2f}{'' if ok else ', below the threshold: not used'}). "
                                      f"Greyscale: guide image ({data[m]['guide_name']}, log scale); white: outline of the warped atlas "
                                      "brain; coloured lines: the atlas regions compared in MS08 (key). Scale bar, 1 mm.")
         reg_tab = pd.DataFrame(rows)
         summary["registered_ok"] = int(reg_tab["ok"].sum()) if len(reg_tab) else 0
         summary["sections"] = int(len(reg_tab))
+        summary["planes"] = sorted(set(reg_tab["plane"])) if len(reg_tab) else []
+        if len(summary["planes"]) > 1:
+            log.warning(f"sections matched different planes ({', '.join(summary['planes'])}): check registration.csv; "
+                        "set regions.atlas_plane if all sections were cut the same way")
     for m in modes:
         out = run.step_dir(None, m)
         px = data[m]["px"]
