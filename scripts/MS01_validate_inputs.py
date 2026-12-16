@@ -75,6 +75,12 @@ def main():
                 pixel[m] = None
                 warnings.append(f"{m}: no pixel size in the file headers and none in acquisition.pixel_size_um: "
                                 "images get no scale bar and areas are in pixels.")
+    try:
+        from msicb import qc
+        for m in modes:
+            qc.internal_standard_ions(run.get("internal_standards"), run.mode_def(m).get("polarity", "negative"))
+    except (ValueError, KeyError) as e:
+        errors.append(f"internal_standards: {e}")
     design = None
     if not errors:
         try:
