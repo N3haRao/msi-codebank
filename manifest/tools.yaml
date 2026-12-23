@@ -74,6 +74,7 @@ parameters:
   regions.method:                   {type: enum, values: [auto, whole, territories, atlas], default: auto}
   regions.atlas_regions:            {type: map}
   spatial.nmf_max_features:         {type: int, default: 500, description: "NMF uses the spatially structured peaks, at most this many"}
+  annotation.mammalian_only:        {type: "auto | true | false", default: auto, description: "database second pass limited to mammalian lipid classes (auto: mammalian species)"}
   regions.atlas_plane:              {type: "auto | coronal | sagittal", default: auto, description: "cutting plane of the sections; auto tries both"}
   regions.ap_search_bregma_mm:      {type: "auto | [from, to]", default: auto, description: "auto searches the whole brain"}
   differential.fdr_alpha:           {type: number, default: 0.05}
