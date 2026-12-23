@@ -81,6 +81,7 @@ annotation:
   ppm_fallback: 5
   lipidmaps_filter: true     # keep class-rule compositions only if LIPID MAPS has the formula (when cached)
   second_pass: true          # unnamed peaks: all of LIPID MAPS / SwissLipids (when cached)
+  mammalian_only: auto       # second pass limited to lipid classes mammals make (auto: when species is mouse, rat, human, ...)
   metabolite_db: auto        # auto = HMDB when cached (setup_references.py), else the curated list | curated | hmdb
   max_candidates_reported: 5
   adducts:
