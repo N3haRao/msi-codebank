@@ -60,7 +60,9 @@ and tissue columns or the parameters) also Allen CCF regions, automatically:
 * Guide image: the strongest sulfatide (white matter), else HexCer, else the NMF component with the
   most spatial structure; mutual information is the metric, so contrast direction does not matter.
 * Plane: coronal or sagittal, found from the data (`regions.atlas_plane: auto`; coronal and sagittal
-  atlas slices compete in one search). Sagittal slices are taken over one hemisphere (the brain is
+  atlas slices compete in one search) and decided once for the study: the plane whose best fits, summed
+  over all sections, are highest is used for every section (a single section's outline can pass for the
+  other plane). Sagittal slices are taken over one hemisphere (the brain is
   near-symmetric) and also mirrored, since a section can be mounted facing either way.
 * Where in the brain: the whole brain is searched, coarse (every 0.5 mm, starting rotations 0, 90,
   180, 270 degrees, affine only) then fine (every 0.1 mm around the best slice), then a B-spline step
