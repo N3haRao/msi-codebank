@@ -191,3 +191,14 @@ def test_matrix_per_mode():
     assert qc.matrix_for(run, "negative") == "C11H8N2" and qc.matrix_for(run, "positive") == "C7H6O4"
     assert qc.matrix_for(run, "other") == "C10H10N2"
     assert qc.matrix_formula("none") is None and qc.matrix_formula("C10H7NO3") == "C10H7NO3"
+
+
+def test_mammalian_only_drops_natural_products():
+    import pandas as pd
+    from msicb import annotate
+    lib = pd.DataFrame({"name": ["PC 34:1", "ST 27:1;O", "GM1 36:1;O2", "LBPA 36:2", "Dehydropachyrrhizone", "Kaempferol 3-O-glucoside",
+                                 "MGDG 36:6", "HexCer 42:2;O2"],
+                        "lipid_class": ["PC", "ST", "GM1", "LBPA", "Flavonoids", "Kaempferol", "MGDG", "HexCer"],
+                        "source": ["LIPID MAPS"] * 8})
+    kept = set(annotate.mammalian_only(lib)["name"])
+    assert kept == {"PC 34:1", "ST 27:1;O", "GM1 36:1;O2", "LBPA 36:2", "HexCer 42:2;O2"}
