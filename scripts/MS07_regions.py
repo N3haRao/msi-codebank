@@ -5,8 +5,8 @@ territories (any tissue): each MS06 territory.
 atlas (mouse brain, chosen automatically when the sheet or parameters say mouse + brain):
   each section is registered to the Allen mouse brain atlas (CCF) and its pixels get the regions
   in regions.atlas_regions (all sub-structures included).
-  * Plane: regions.atlas_plane coronal, sagittal or auto (default: both are tried and the better
-    fit wins, so the cutting plane need not be known). Sagittal slices are searched over one
+  * Plane: regions.atlas_plane coronal, sagittal or auto (default: both are tried, and the plane that
+    fits all sections best together is used for every section: one study is cut one way). Sagittal slices are searched over one
     hemisphere, plain and mirrored (a section can be mounted facing either way).
   * Where in the brain: by default the whole brain is searched (coarse every 0.5 mm with four
     starting rotations, then every 0.1 mm around the best slice), so no position has to be given.
@@ -141,61 +141,90 @@ def main():
             plane = "coronal"
             bv = np.arange(min(apr), max(apr) + 1e-9, float(R.get("ap_step_mm", 0.1)))
             ap_idx = sorted({int(round((b0 - b) * 1000 / atlas.res)) for b in bv})
-        rows = []
+        rot = list(R.get("try_rotations_deg", [0, 90, 180, 270]))
+
+        def fit(img, tissue, px_um, pl):
+            return register.search_and_register(np.nan_to_num(img), tissue, atlas, rot, px_um,
+                                                float(R.get("bspline_grid_mm", 1.0)), int(R.get("bspline_iterations", 100)),
+                                                log, ap_indices=ap_idx, coarse_mm=float(R.get("ap_coarse_mm", 0.5)),
+                                                fine_mm=float(R.get("ap_step_mm", 0.1)), plane=pl)
+        todo, seen = [], {}
         for m in order:
-            a, obs = data[m]["a"], data[m]["a"].obs
+            obs = data[m]["a"].obs
             log.info(f"[{m}] guide image: {data[m]['guide_name']}")
             px_um = float(px_um_all.get(m) or 50)
             for sid in obs["sample_id"].unique():
                 sel = (obs["sample_id"] == sid).to_numpy()
                 xy = set(zip(obs["x"].to_numpy()[sel], obs["y"].to_numpy()[sel]))
-                prev = fits.get(sid)
-                if prev and len(xy & prev["xy"]) >= 0.9 * len(xy):
+                if sid in seen and len(xy & seen[sid]) >= 0.9 * len(xy):
                     continue                      # same pixel grid as a mode already registered
+                seen[sid] = xy
                 img = pixels.section_image(obs, np.log1p(np.clip(data[m]["guide"], 0, None)), sid, pad=2)
                 tissue = np.isfinite(img)
-                r = register.search_and_register(np.nan_to_num(img), tissue, atlas, list(R.get("try_rotations_deg", [0, 90, 180, 270])),
-                                                 px_um, float(R.get("bspline_grid_mm", 1.0)), int(R.get("bspline_iterations", 100)),
-                                                 log, ap_indices=ap_idx, coarse_mm=float(R.get("ap_coarse_mm", 0.5)),
-                                                 fine_mm=float(R.get("ap_step_mm", 0.1)), plane=plane)
-                ok = bool(r.get("ok")) and r["dice"] >= float(R.get("min_dice", 0.8))
-                pl = r.get("plane", "coronal")
-                pos = atlas.position_mm(pl, r["index"], b0) if r.get("ok") else np.nan
-                where = where_text(pl, pos) if r.get("ok") else "not registered"
-                rows.append({"sample_id": sid, "registered_on": m, "guide": data[m]["guide_name"], "ok": ok,
-                             "dice": r.get("dice"), "plane": pl, "position": where,
-                             "ap_bregma_mm": round(pos, 2) if pl == "coronal" else np.nan,
-                             "ml_lateral_mm": round(pos, 2) if pl == "sagittal" else np.nan,
-                             "mirrored": bool(r.get("flip")), "rotation": r.get("rotation"),
-                             "bspline": r.get("bspline_used"), "scale_section_vs_atlas": r.get("scale_section_vs_atlas")})
-                log.info(f"[{m}] {sid}: {where}{', mirrored' if r.get('flip') else ''}, rotation {r.get('rotation')}, "
-                         f"Dice {r.get('dice', float('nan')):.2f}"
-                         + ("" if ok else " (below regions.min_dice: atlas regions not used for this section)"))
-                x, y = obs["x"].to_numpy()[sel], obs["y"].to_numpy()[sel]
-                labs = r.get("labels") if ok else None
-                lab_px = labs[y - y.min() + 2, x - x.min() + 2].astype(np.int64) if labs is not None else np.zeros(len(x), np.int64)
-                fits[sid] = {"xy": xy, "lab": dict(zip(zip(x, y), lab_px)), "ok": ok}
-                if r.get("ok"):
-                    fig, ax = plt.subplots(figsize=(figs.SINGLE, figs.SINGLE * img.shape[0] / img.shape[1] + 0.25))
-                    ax.set_facecolor("black")
-                    lo_, hi_ = np.nanpercentile(img, [2, 99.5])
-                    ax.imshow(np.ma.masked_invalid(img), cmap="Greys_r", vmin=lo_, vmax=hi_)
-                    handles = []
-                    ax.contour(r["labels"] > 0, levels=[0.5], colors=["white"], linewidths=0.6)
-                    handles.append(plt.Line2D([], [], color="0.3", lw=1, label="atlas brain outline"))
-                    cmap_ = plt.get_cmap("tab10")
-                    for k_, (gname_, ids) in enumerate(groups.items()):
-                        mask_ = np.isin(r["labels"], list(ids))
-                        if mask_.any():
-                            ax.contour(mask_, levels=[0.5], colors=[cmap_(k_)], linewidths=0.5)
-                            handles.append(plt.Line2D([], [], color=cmap_(k_), lw=1, label=gname_.replace("_", " ")))
-                    ax.legend(handles=handles, loc="upper left", bbox_to_anchor=(1.01, 1), fontsize=5)
-                    figs.image_axes(ax)
-                    figs.scalebar(ax, px_um)
-                    figs.save(fig, run.step_dir(None, m) / "figures" / f"registration_{sid}.png",
-                              legend=f"Section {sid} registered to the Allen mouse brain atlas ({where}; Dice {r['dice']:.2f}{'' if ok else ', below the threshold: not used'}). "
-                                     f"Greyscale: guide image ({data[m]['guide_name']}, log scale); white: outline of the warped atlas "
-                                     "brain; coloured lines: the atlas regions compared in MS08 (key). Scale bar, 1 mm.")
+                todo.append({"m": m, "sid": sid, "sel": sel, "xy": xy, "img": img, "px_um": px_um,
+                             "r": fit(img, tissue, px_um, plane)})
+        # The sections of one study are cut the same way: with plane auto, the plane that fits the sections best
+        # overall (summed over sections, each section's best coarse fit in that plane) is used for all of them.
+        # Deciding section by section lets an odd outline pass for the other plane.
+        if plane == "auto" and len(todo) > 1:
+            score = {}
+            for t in todo:
+                for pl in ("coronal", "sagittal"):
+                    v = [c["ncc"] for c in t["r"].get("coarse_tried") or [] if c.get("plane") == pl]
+                    score[pl] = score.get(pl, 0.0) + (max(v) if v else -1.0)
+            chosen = max(score, key=score.get)
+            each = pd.Series([t["r"].get("plane") for t in todo if t["r"].get("ok")]).value_counts().to_dict()
+            log.info(f"plane: sections on their own fit best as {each}; summed fit coronal {score['coronal']:.2f}, "
+                     f"sagittal {score['sagittal']:.2f}: all sections are registered as {chosen} "
+                     "(regions.atlas_plane sets it yourself)")
+            for t in todo:
+                if t["r"].get("ok") and t["r"].get("plane") != chosen:
+                    log.info(f"[{t['m']}] {t['sid']}: fitted again as {chosen}")
+                    t["r"] = fit(t["img"], np.isfinite(t["img"]), t["px_um"], chosen)
+            summary["plane_choice"] = {"chosen": chosen, "fit_sum": {k: round(v, 3) for k, v in score.items()},
+                                       "sections_alone": each}
+        rows = []
+        for t in todo:
+            m, sid, sel, xy, img, px_um, r = t["m"], t["sid"], t["sel"], t["xy"], t["img"], t["px_um"], t["r"]
+            obs = data[m]["a"].obs
+            ok = bool(r.get("ok")) and r["dice"] >= float(R.get("min_dice", 0.8))
+            pl = r.get("plane", "coronal")
+            pos = atlas.position_mm(pl, r["index"], b0) if r.get("ok") else np.nan
+            where = where_text(pl, pos) if r.get("ok") else "not registered"
+            rows.append({"sample_id": sid, "registered_on": m, "guide": data[m]["guide_name"], "ok": ok,
+                         "dice": r.get("dice"), "plane": pl, "position": where,
+                         "ap_bregma_mm": round(pos, 2) if pl == "coronal" else np.nan,
+                         "ml_lateral_mm": round(pos, 2) if pl == "sagittal" else np.nan,
+                         "mirrored": bool(r.get("flip")), "rotation": r.get("rotation"),
+                         "bspline": r.get("bspline_used"), "scale_section_vs_atlas": r.get("scale_section_vs_atlas")})
+            log.info(f"[{m}] {sid}: {where}{', mirrored' if r.get('flip') else ''}, rotation {r.get('rotation')}, "
+                     f"Dice {r.get('dice', float('nan')):.2f}"
+                     + ("" if ok else " (below regions.min_dice: atlas regions not used for this section)"))
+            x, y = obs["x"].to_numpy()[sel], obs["y"].to_numpy()[sel]
+            labs = r.get("labels") if ok else None
+            lab_px = labs[y - y.min() + 2, x - x.min() + 2].astype(np.int64) if labs is not None else np.zeros(len(x), np.int64)
+            fits[sid] = {"xy": xy, "lab": dict(zip(zip(x, y), lab_px)), "ok": ok}
+            if r.get("ok"):
+                fig, ax = plt.subplots(figsize=(figs.SINGLE, figs.SINGLE * img.shape[0] / img.shape[1] + 0.25))
+                ax.set_facecolor("black")
+                lo_, hi_ = np.nanpercentile(img, [2, 99.5])
+                ax.imshow(np.ma.masked_invalid(img), cmap="Greys_r", vmin=lo_, vmax=hi_)
+                handles = []
+                ax.contour(r["labels"] > 0, levels=[0.5], colors=["white"], linewidths=0.6)
+                handles.append(plt.Line2D([], [], color="0.3", lw=1, label="atlas brain outline"))
+                cmap_ = plt.get_cmap("tab10")
+                for k_, (gname_, ids) in enumerate(groups.items()):
+                    mask_ = np.isin(r["labels"], list(ids))
+                    if mask_.any():
+                        ax.contour(mask_, levels=[0.5], colors=[cmap_(k_)], linewidths=0.5)
+                        handles.append(plt.Line2D([], [], color=cmap_(k_), lw=1, label=gname_.replace("_", " ")))
+                ax.legend(handles=handles, loc="upper left", bbox_to_anchor=(1.01, 1), fontsize=5)
+                figs.image_axes(ax)
+                figs.scalebar(ax, px_um)
+                figs.save(fig, run.step_dir(None, m) / "figures" / f"registration_{sid}.png",
+                          legend=f"Section {sid} registered to the Allen mouse brain atlas ({where}; Dice {r['dice']:.2f}{'' if ok else ', below the threshold: not used'}). "
+                                 f"Greyscale: guide image ({data[m]['guide_name']}, log scale); white: outline of the warped atlas "
+                                 "brain; coloured lines: the atlas regions compared in MS08 (key). Scale bar, 1 mm.")
         reg_tab = pd.DataFrame(rows)
         summary["registered_ok"] = int(reg_tab["ok"].sum()) if len(reg_tab) else 0
         summary["sections"] = int(len(reg_tab))
