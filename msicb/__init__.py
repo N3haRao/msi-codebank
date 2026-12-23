@@ -7,6 +7,6 @@ Generalised from the CLN3 MALDI-MSI pipeline (github.com/N3haRao/cln3-maldi-msi)
 """
 from pathlib import Path
 
-__version__ = "0.4.0"
+__version__ = "0.4.1"
 CODE_BANK_VERSION = __version__
 REPO_ROOT = Path(__file__).resolve().parents[1]
