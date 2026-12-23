@@ -46,6 +46,12 @@ def main():
     if A.get("second_pass", True):
         ext = annotate.build_extended_library(lmsd, refdb.cached_table(run, "swisslipids"), log)
         ext = ext if ext is not None and len(ext) else None
+        mo = A.get("mammalian_only", "auto")
+        if ext is not None and (mo is True or (mo == "auto" and run.context()["species"] in annotate.MAMMALS)):
+            ext = annotate.mammalian_only(ext, log)
+        elif ext is not None and mo == "auto":
+            log.info(f"species '{run.context()['species']}': the second pass keeps every database class "
+                     "(annotation.mammalian_only: true limits it to mammalian lipid classes)")
     be = A.get("brain_evidence", "auto")
     brain = (be is True) or (be == "auto" and run.context()["tissue_type"] == "brain")
     ref = evidence.load(annotate.REF / "lamanno2026") if brain else None
