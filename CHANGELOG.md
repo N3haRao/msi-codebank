@@ -5,6 +5,11 @@
   sections are highest is used for every section (sections whose own best fit was the other plane are fitted again).
   On real sagittal sections, deciding section by section let some posterior-looking outlines pass as coronal.
   The choice and the per-plane fit sums are in MS07_regions/summary.json (plane_choice) and the log.
+- Lipid names for mammalian samples: the database second pass (MS04) keeps only lipid classes mammals make
+  (`annotation.mammalian_only: auto`, on when the species is mouse, rat, human, ...). LIPID MAPS also holds plant,
+  fungal and bacterial natural products (isoflavonoids, polyketides, terpenoids, galactolipids, ...), which had
+  named some mouse brain peaks (e.g. "Dehydropachyrrhizone"). With the cached databases: 13,976 of 27,358
+  second-pass entries kept; cholesterol, eicosanoids, bile acids, gangliosides and BMP stay.
 
 
 ## 0.4.0 (2026-12-16)
