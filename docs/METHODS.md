@@ -32,6 +32,10 @@ lipids, [M+Cl]- and [M-CH3]- instead). With LIPID MAPS cached, compositions whos
 does not contain are dropped. Every candidate within tolerance is listed; a peak with more than
 one is marked `*` (ambiguous). Isotopes (13C) and type II overlaps (the M+2 of the species one
 double bond up, ~9 mDa away) are flagged; isotopes never enter the statistics.
+Peaks the class rules leave unnamed get a second pass against all of LIPID MAPS and SwissLipids. For
+mammalian samples (species mouse, rat, human, ...; `annotation.mammalian_only`) that pass is limited
+to lipid classes mammals make: LIPID MAPS also lists plant, fungal and bacterial natural products
+(flavonoids, polyketides, terpenoids, galactolipids, ...), which would otherwise name mammalian peaks.
 
 ## Normalisation (MS05)
 Per-pixel TIC without matrix ions, scaled to its median. TIC is the common choice but is
