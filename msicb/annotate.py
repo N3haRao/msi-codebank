@@ -166,6 +166,43 @@ def build_extended_library(lmsd: pd.DataFrame | None, swiss: pd.DataFrame | None
     return lib
 
 
+# Lipid classes made by mammals (abbreviations as LIPID MAPS / SwissLipids write them), on top of the class rules.
+# The databases also hold plant, fungal and bacterial natural products (flavonoids, polyketides, terpenoids,
+# galactolipids, ...): for mammalian samples those names are not candidates.
+MAMMALIAN_EXTRA = {"PG", "BMP", "PGP", "PIP3", "CerP", "PE-Cer", "SPB", "SPBP", "Sph", "S1P", "SPH", "LacCer", "Gb3", "Gb4",
+                   "SHex2Cer", "Hex4Cer", "ST", "SE", "BA", "NAE", "NAPE", "LNAPE", "NAT", "FAHFA", "WE", "MLCL", "DLCL",
+                   "AcCa", "CoA", "DMPE", "MMPE", "LPIP", "LBPA", "ACer", "GA1", "GA2", "NA", "FAL", "FOH", "Hex",
+                   # LIPID MAPS main classes (entries without a short abbreviation) that mammals make
+                   "Sterols", "Secosteroids", "Bile acids and derivatives", "Eicosanoids", "Docosanoids", "Fatty amides",
+                   "Acidic glycosphingolipids", "Neutral glycosphingolipids"}
+MAMMALS = {"mouse", "mus musculus", "rat", "rattus norvegicus", "human", "homo sapiens", "pig", "sus scrofa", "macaque",
+           "monkey", "dog", "sheep", "cow", "bovine", "hamster", "guinea pig", "rabbit", "marmoset", "mammal"}
+
+
+def mammalian_classes() -> set[str]:
+    spec = yaml.safe_load((REF / "lipid_classes.yaml").read_text())
+    out = set(MAMMALIAN_EXTRA)
+    for c in spec["classes"]:
+        out.update(c.split("/"))                     # "BMP/PG" -> BMP, PG
+    return out
+
+
+def is_mammalian_class(cls: str, allowed: set[str]) -> bool:
+    import re
+    return cls in allowed or bool(re.fullmatch(r"G[MDTQ]\d[a-c]?", str(cls)))      # gangliosides GM1, GD1a, ...
+
+
+def mammalian_only(lib: pd.DataFrame, log=None) -> pd.DataFrame:
+    """Keep the second-pass entries whose class is one mammals make (drops natural products such as isoflavonoids)."""
+    allowed = mammalian_classes()
+    keep = lib["lipid_class"].map(lambda c: is_mammalian_class(c, allowed))
+    if log:
+        dropped = lib.loc[~keep, "source"].value_counts().to_dict()
+        log.info(f"mammalian sample: second-pass library limited to mammalian lipid classes, {int(keep.sum())} of "
+                 f"{len(lib)} entries kept (dropped: {dropped})")
+    return lib[keep]
+
+
 def ion_table(lib: pd.DataFrame, polarity: str, adducts_cfg: dict) -> pd.DataFrame:
     """Every (species, adduct) pair with its m/z. Class-specific adducts only for their class."""
     general = adducts_cfg[polarity]
