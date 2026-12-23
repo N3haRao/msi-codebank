@@ -171,6 +171,7 @@ def test_sagittal_mouse_brain_is_found_by_itself(tmp_path):
     rd = next((tmp_path / "runs").iterdir())
     reg = pd.read_csv(rd / "MS07_regions/negative/registration.csv")
     assert (reg["plane"] == "sagittal").all() and reg["ok"].all() and reg["dice"].min() > 0.9
+    assert json.loads((rd / "MS07_regions/summary.json").read_text())["plane_choice"]["chosen"] == "sagittal"
     assert reg["ml_lateral_mm"].between(0.9, 1.5).all()               # planted around 1.2 mm
     regions = {r_["name"] for r_ in json.loads((rd / "MS07_regions/negative/regions.json").read_text())["regions"]}
     assert {"white_matter", "cortex", "cerebellum", "hindbrain"} <= regions
