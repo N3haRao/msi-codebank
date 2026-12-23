@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.4.1 (2026-12-23)
+- Atlas plane decided once per study: with `regions.atlas_plane: auto`, the plane whose best fits summed over all
+  sections are highest is used for every section (sections whose own best fit was the other plane are fitted again).
+  On real sagittal sections, deciding section by section let some posterior-looking outlines pass as coronal.
+  The choice and the per-plane fit sums are in MS07_regions/summary.json (plane_choice) and the log.
+
+
 ## 0.4.0 (2026-12-16)
 - **Sagittal sections:** the Allen atlas registration now handles sagittal as well as coronal sections. The plane
   is found from the data (`regions.atlas_plane: auto`, the new default; coronal and sagittal slices compete in one
