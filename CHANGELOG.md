@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.4.2 (2026-12-24)
+- **Releases go through the website's check, like the RNA-seq code bank:** `scripts/release.sh 0.4.3` checks that
+  the version agrees in msicb/__init__.py, manifest/tools.yaml and this CHANGELOG, runs the tests, tags the release
+  (with who released it) and starts the website's release check. The site keeps the version it uses
+  ($COPILOT_HOME/msi-codebank-live) until the person who released it runs
+  `$COPILOT_HOME/copilot/ops/release approve v0.4.3 --bank msi`. No change to any analysis.
+
 ## 0.4.1 (2026-12-23)
 - Atlas plane decided once per study: with `regions.atlas_plane: auto`, the plane whose best fits summed over all
   sections are highest is used for every section (sections whose own best fit was the other plane are fitted again).
