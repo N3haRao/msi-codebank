@@ -1,7 +1,7 @@
 # What the spatial lipidomics code bank does, for people and for the copilot.
 # The copilot may change PARAMETERS (config/default_params.yaml) but never the methods.
 code_bank: msi-codebank
-version: 0.4.1
+version: 0.4.2
 data_type: spatial_lipidomics
 description: >
   MALDI mass spectrometry imaging (imzML) of tissue sections, any tissue, any number of sections
