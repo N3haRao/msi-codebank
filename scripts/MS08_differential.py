@@ -50,6 +50,29 @@ def main():
     min_px = int(Dp.get("min_pixels_per_unit", 20))
     min_reps = int(Dp.get("min_replicates", 3))
     big = float(Dp.get("large_effect_log2fc", 0.2))
+    # Within each level of a sheet column (default sex), the same tests again: exploratory, in their own files.
+    strat_col = Dp.get("stratify_by", "sex")
+    strata = {}
+    if strat_col and strat_col in sheet.columns:
+        lev_of = sheet.drop_duplicates(unit_col).set_index(unit_col)[strat_col].astype(str).str.strip()
+        lev_of = lev_of[lev_of != ""]
+        if lev_of.nunique() >= 2:
+            strata = {lev: set(u.index) for lev, u in lev_of.groupby(lev_of)}
+
+    def stratified(L, prior=None):
+        """The comparison within each stratum: {level: result} (only strata with enough units or pairs)."""
+        out_ = {}
+        for lev, us in strata.items():
+            idx = [u for u in L.index if u in us]
+            if not idx:
+                continue
+            ps = {k: v for k, v in pairs.items() if v[control] in us and v[case] in us} if pairs else None
+            if pairs and len(ps) < min_reps:
+                continue
+            r_ = de.compare(L.loc[idx], info.loc[idx], control, case, ps, min_reps, prior)
+            if r_["tested"].any():
+                out_[lev] = r_
+        return out_
     for m in run.modes:
         p = run.prev("MS05_normalize", m, "matrix_norm.h5ad")
         if not p.exists():
@@ -75,6 +98,7 @@ def main():
         cls_ok = named[[len(c) <= 1 for c in cand_cls]]
         classes = {c: list(g.index) for c, g in cls_ok.groupby("lipid_class") if c}
         peak_rows, cls_rows, vals = [], [], []
+        strat_peaks, strat_cls = [], []
         for rg in regions:
             if rg["kind"] == "whole":
                 mask = reg["whole"].astype(str).eq("True").to_numpy()
@@ -112,6 +136,13 @@ def main():
             res["q"] = np.nan
             res.loc[res["in_family"], "q"] = de.bh(res.loc[res["in_family"], pcol])
             peak_rows.append(res)
+            for lev, rs in stratified(L, prior).items():
+                rs = rs.join(ann[["mz", "label", "lipid_class", "is_isotope"]])
+                rs["region"], rs[strat_col] = rg["name"], lev
+                rs["in_family"] = fam.reindex(rs.index).fillna(False).to_numpy() & rs["tested"].to_numpy()
+                rs["q"] = np.nan
+                rs.loc[rs["in_family"], "q"] = de.bh(rs.loc[rs["in_family"], pcol])
+                strat_peaks.append(rs)
             v = M.stack(future_stack=True).rename("value").reset_index()
             v.columns = ["unit", "feature", "value"]
             v["region"] = rg["name"]
@@ -134,6 +165,11 @@ def main():
                 rc["q"] = np.nan
                 rc.loc[rc["tested"], "q"] = de.bh(rc.loc[rc["tested"], pcol])
                 cls_rows.append(rc)
+                for lev, rs in stratified(LF).items():
+                    rs["region"], rs[strat_col] = rg["name"], lev
+                    rs["q"] = np.nan
+                    rs.loc[rs["tested"], "q"] = de.bh(rs.loc[rs["tested"], pcol])
+                    strat_cls.append(rs)
                 v = F.stack(future_stack=True).rename("value").reset_index()
                 v.columns = ["unit", "feature", "value"]
                 v["region"] = rg["name"]
@@ -158,6 +194,16 @@ def main():
             Cr["significant"] = Cr["q"] < alpha
             Cr["large_effect"] = Cr["log2fc"].abs() >= big
             Cr.reset_index().to_csv(out / "results_classes.csv", index=False)
+        if strata and not strat_peaks:
+            log.info(f"[{m}] {strat_col} is in the sheet, but no {strat_col} has {min_reps} "
+                     f"{'pairs' if pairs else 'sections per group'} (differential.min_replicates): no tests within each {strat_col}")
+        for rows_, name_ in ((strat_peaks, "peaks"), (strat_cls, "classes")):
+            if rows_:
+                S = pd.concat(rows_)
+                S["p"] = S[pcol]
+                S["significant"] = S["q"] < alpha
+                S.index.name = "peak_id" if name_ == "peaks" else "feature"
+                S.reset_index().to_csv(out / f"results_{name_}_by_{strat_col}.csv", index=False)
         V = pd.concat(vals) if vals else pd.DataFrame(columns=["unit", "feature", "value", "region", "kind"])
         V["group"] = V["unit"].map(info["group"])
         V.to_csv(out / "unit_values.csv.gz", index=False)
@@ -172,12 +218,19 @@ def main():
             log.warning(f"[{m}] {len(nd)} significant results ({nd['region'].nunique()} regions) shrink or reverse under median "
                         "normalisation (normalisation_check = differs): likely a TIC side effect of another abundant ion "
                         f"changing; e.g. {', '.join((nd['label'] + ' in ' + nd['region']).head(4))}")
+        by_stratum = {}
+        if strat_peaks:
+            S_ = pd.concat(strat_peaks)
+            w_ = (S_["region"] == "whole") & (S_["q"] < alpha)
+            by_stratum = {lev: int((w_ & (S_[strat_col] == lev)).sum()) for lev in strata}
         summary[m] = {"test": "paired" if pairs else "unpaired", "p_column": pcol,
                       "regions": int(P["region"].nunique()) if len(P) else 0,
                       "significant_peaks_whole": ns,
                       "normalisation_dependent": int((P.get("normalisation_check", pd.Series(dtype=str)) == "differs").sum()) if len(P) else 0,
                       "significant_peaks_any_region": int(P.loc[P["significant"], "label"].nunique()) if len(P) else 0,
-                      "significant_classes_whole": int(Cr[(Cr["region"] == "whole") & Cr["significant"]].shape[0]) if len(Cr) else 0}
+                      "significant_classes_whole": int(Cr[(Cr["region"] == "whole") & Cr["significant"]].shape[0]) if len(Cr) else 0,
+                      "stratified_by": strat_col if strat_peaks else None,
+                      "significant_peaks_whole_by_stratum": by_stratum}
     run.write_json(summary, run.step_dir() / "summary.json")
     run.provenance({"differential": Dp, "design": {k: design.get(k) for k in ("control", "case", "paired", "pair_by", "unit")}})
 
