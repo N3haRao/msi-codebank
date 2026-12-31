@@ -1,5 +1,30 @@
 # Changelog
 
+## 0.5.0 (2026-12-29)
+Changes after comparing the website's run of the CLN3 study with the hand analysis (github.com/N3haRao/cln3-maldi-msi).
+- **Front/back check for coronal brain sections (MS07):** with no bregma range given, the sections' best coarse fits
+  are summed per atlas level and the best level is the study's level. Sections fitted more than
+  `regions.ap_consensus_mm` (1.0) away from it are fitted again near it. If a level at least `ap_ambiguity_mm` (2.0)
+  away fits almost as well (within `ap_ambiguity_margin`, 5%), the run warns that front and back could not be told
+  apart and asks for the bregma range. On CLN3, most sections had been placed near bregma +2.1 to +2.7 mm (true level
+  -1.6 to -2.2) with good outline fits. The result is in MS07_regions/summary.json (`ap_choice`), and registration.csv
+  gains `level_check`.
+- **Bregma range** (`regions.ap_search_bregma_mm: [from, to]`, already supported) is now offered by the website's
+  setup; when it is given, only that range is searched.
+- **Registration guide** (`regions.guide`): `auto` (as before: a sulfatide or HexCer white-matter image), `neutral`
+  (a white-matter lipid that differs least between sections, chosen without the group labels; for conditions that
+  change sulfatides, such as CLN3), or a lipid name or m/z.
+- **Pairs across slides:** a `pair` column in the sample sheet (one section of each group per pair) is used before
+  slide pairing when every pair is complete, e.g. sections on two slides that each hold one group, paired by position.
+- **Tests within each sex:** with a `sex` column (two or more values), MS08 repeats every test within each sex
+  (`differential.stratify_by`, default sex) and writes results_peaks_by_sex.csv and results_classes_by_sex.csv
+  (exploratory; the main results do not change).
+- **Names in lipid modes:** small curated metabolites (glycerophosphoinositol, glycerophosphoglycerol, ...) are now
+  also matched in lipid modes (`annotation.curated_metabolites_in_lipid_modes`, on): in CLN3, m/z 333.06 is GPI.
+  Sulfatide and HexCer species that LIPID MAPS does not list (hydroxylated, extra double bonds) are no longer
+  dropped by the LIPID MAPS filter (`keep_without_lmsd` in reference/lipid_classes.yaml): SHexCer 40:2;O3, 42:3;O3,
+  42:3;O2 and 44:3;O3 were unnamed in CLN3.
+
 ## 0.4.2 (2026-12-24)
 - **Releases go through the website's check, like the RNA-seq code bank:** `scripts/release.sh 0.4.3` checks that
   the version agrees in msicb/__init__.py, manifest/tools.yaml and this CHANGELOG, runs the tests, tags the release
