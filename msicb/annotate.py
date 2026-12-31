@@ -54,7 +54,8 @@ def build_lipid_library(lmsd: pd.DataFrame | None = None, log=None) -> pd.DataFr
                         rows.append({"name": composition_name(cls, c, db, ox, eth), "lipid_class": cls,
                                      "tag": d.get("tag"), "total_c": c, "total_db": db, "oxygen": ox,
                                      "ether": eth, "formula": f, "source": "class_rules",
-                                     "rank_penalty": float(d.get("rank_penalty", 0))})
+                                     "rank_penalty": float(d.get("rank_penalty", 0)),
+                                     "keep_without_lmsd": bool(d.get("keep_without_lmsd", False))})
     for fx in spec.get("fixed", []):
         rows.append({"name": fx["name"], "lipid_class": fx["name"].split()[0], "tag": fx.get("tag"),
                      "total_c": None, "total_db": None, "oxygen": None, "ether": False,
@@ -71,8 +72,10 @@ def build_lipid_library(lmsd: pd.DataFrame | None = None, log=None) -> pd.DataFr
     return lib
 
 
-def build_metabolite_library(ctx, log) -> pd.DataFrame:
-    which = ctx.get("annotation.metabolite_db", "auto")
+def build_metabolite_library(ctx, log, curated_only: bool = False) -> pd.DataFrame:
+    """Metabolites to match: the curated list, plus HMDB when cached (curated_only: the curated list alone, for
+    the lipid modes, where small metabolites such as glycerophosphoinositol also show up)."""
+    which = "curated" if curated_only else ctx.get("annotation.metabolite_db", "auto")
     if which == "auto":       # HMDB when it is cached on this server, else the curated list
         which = "hmdb" if (ctx.cache_root / "hmdb" / "hmdb.parquet").exists() else "curated"
     cur = pd.read_csv(REF / "metabolites_curated.csv").fillna({"tag": ""})
@@ -243,7 +246,10 @@ def match_peaks(peaks: pd.DataFrame, ions: pd.DataFrame, tol_ppm: float, use_lms
         cand = ions.iloc[a:b].copy()
         if use_lmsd_filter and "in_lmsd" in cand and cand["in_lmsd"].notna().any():
             # class-rule compositions not in LMSD are dropped; fixed/curated/HMDB entries stay
-            cand = cand[(cand["in_lmsd"] != False) | (cand["source"] != "class_rules")]  # noqa: E712
+            # (classes marked keep_without_lmsd stay too: e.g. hydroxylated / polyunsaturated sulfatides of brain,
+            # many of which LMSD does not list)
+            keep = cand["keep_without_lmsd"].fillna(False).astype(bool) if "keep_without_lmsd" in cand else False
+            cand = cand[(cand["in_lmsd"] != False) | (cand["source"] != "class_rules") | keep]  # noqa: E712
         cand["ppm_error"] = (mz - cand["ion_mz"]) / cand["ion_mz"] * 1e6
         # Ranking: even chains first for glycerolipids/sphingolipids (odd chains are rare in
         # mammalian brain), then default adducts over class-specific ones, then smallest |ppm|.
