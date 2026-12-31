@@ -22,7 +22,7 @@ design:
   # How sections are matched: auto = by slide when every slide carries one section of each group
   # (the comparison is then paired, which removes slide-to-slide differences), otherwise unpaired.
   # slide | none | <any sheet column> force a choice.
-  pair_by: auto
+  pair_by: auto             # auto: a complete 'pair' column in the sheet, else slide (if every slide has one of each), else unpaired
   # Several sections from one animal: list the column that names the animal, and sections are
   # averaged per animal before testing (the animal is the replicate, never the section).
   replicate_column: null
@@ -77,6 +77,7 @@ peaks:
   max_peaks: 3000            # the strongest ones, if more pass
 
 annotation:
+  curated_metabolites_in_lipid_modes: true   # also match reference/metabolites_curated.csv in lipid modes (e.g. GPI, GPG)
   ppm_tolerance: null        # null = from the calibrant spread (MS02)
   ppm_fallback: 5
   lipidmaps_filter: true     # keep class-rule compositions only if LIPID MAPS has the formula (when cached)
@@ -162,6 +163,15 @@ regions:
   # For coronal sections, give [from, to] in mm from bregma (+ anterior) to restrict it, e.g.
   # [-1.3, -2.5] around the dorsal hippocampus (this also fixes the plane to coronal).
   ap_search_bregma_mm: auto
+  # Without a range: sections that fit > ap_consensus_mm from the level that fits all sections best together
+  # are fitted again near it; a level >= ap_ambiguity_mm away that fits within ap_ambiguity_margin (fraction)
+  # makes the run warn "front/back ambiguous" (give the range above).
+  ap_consensus_mm: 1.0
+  ap_ambiguity_mm: 2.0
+  ap_ambiguity_margin: 0.05
+  # Guide image for registration: auto (a sulfatide, else HexCer), neutral (a white-matter lipid that varies
+  # least between sections; use it when the condition changes sulfatides), or a lipid label / m/z.
+  guide: auto
   ap_coarse_mm: 0.5
   ap_step_mm: 0.10
   try_rotations_deg: [0, 90, 180, 270]
@@ -184,6 +194,7 @@ regions:
 differential:
   min_pixels_per_unit: 20    # a section/region with fewer pixels is left out
   min_replicates: 3          # per group (unpaired) or pairs (paired)
+  stratify_by: sex           # repeat the tests within each value of this sheet column, if present (exploratory files)
   moderated: true            # empirical-Bayes moderated t (limma's method) for single peaks
   fdr_alpha: 0.05
   large_effect_log2fc: 0.2   # flagged next to q, not a filter
