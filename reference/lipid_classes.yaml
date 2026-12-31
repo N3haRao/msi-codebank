@@ -27,9 +27,9 @@ classes:
   LPS:     {anchor: "C24H48NO9P",  anchor_c: 18, anchor_db: 0, c_range: [14, 24], db_range: [0, 6],  ether: false, tag: null}
   SM:      {anchor: "C41H83N2O6P", anchor_c: 36, anchor_db: 1, c_range: [30, 46], db_range: [0, 4],  oxygen: {O2: 0, O3: 1}, tag: SM}
   Cer:     {anchor: "C36H71NO3",   anchor_c: 36, anchor_db: 1, c_range: [30, 46], db_range: [0, 4],  oxygen: {O2: 0, O3: 1}, tag: Cer}
-  HexCer:  {anchor: "C42H81NO8",   anchor_c: 36, anchor_db: 1, c_range: [30, 46], db_range: [0, 4],  oxygen: {O2: 0, O3: 1}, tag: HexCer}
+  HexCer:  {anchor: "C42H81NO8",   anchor_c: 36, anchor_db: 1, c_range: [30, 46], db_range: [0, 4],  oxygen: {O2: 0, O3: 1}, tag: HexCer, keep_without_lmsd: true}
   Hex2Cer: {anchor: "C48H91NO13",  anchor_c: 36, anchor_db: 1, c_range: [30, 46], db_range: [0, 4],  oxygen: {O2: 0, O3: 1}, tag: Hex2Cer}
-  SHexCer: {anchor: "C42H81NO11S", anchor_c: 36, anchor_db: 1, c_range: [30, 46], db_range: [0, 4],  oxygen: {O2: 0, O3: 1}, tag: SHexCer}
+  SHexCer: {anchor: "C42H81NO11S", anchor_c: 36, anchor_db: 1, c_range: [30, 46], db_range: [0, 4],  oxygen: {O2: 0, O3: 1}, tag: SHexCer, keep_without_lmsd: true}
   GM3:     {anchor: "C59H108N2O21", anchor_c: 36, anchor_db: 1, c_range: [32, 42], db_range: [0, 3], oxygen: {O2: 0}, tag: GM3}
   GM2:     {anchor: "C67H121N3O26", anchor_c: 36, anchor_db: 1, c_range: [32, 42], db_range: [0, 3], oxygen: {O2: 0}, tag: GM2}
   GM1:     {anchor: "C73H131N3O31", anchor_c: 36, anchor_db: 1, c_range: [32, 42], db_range: [0, 3], oxygen: {O2: 0}, tag: GM1}
