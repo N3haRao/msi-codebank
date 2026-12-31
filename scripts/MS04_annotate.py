@@ -70,6 +70,9 @@ def main():
         lib = lib_lip
         if D.get("analyte") == "metabolite":
             lib = pd.concat([lib_lip, annotate.build_metabolite_library(run, log)], ignore_index=True)
+        elif A.get("curated_metabolites_in_lipid_modes", True):
+            # small, well-known metabolites (e.g. glycerophosphoinositol, a CLN3 hallmark) also ionize in lipid runs
+            lib = pd.concat([lib_lip, annotate.build_metabolite_library(run, log, curated_only=True)], ignore_index=True)
         ions = annotate.ion_table(lib, D["polarity"], A["adducts"])
         tol, src = tolerance(run, m, recal, log)
         nmax = int(A.get("max_candidates_reported", 5))
