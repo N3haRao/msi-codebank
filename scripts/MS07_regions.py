@@ -8,11 +8,16 @@ atlas (mouse brain, chosen automatically when the sheet or parameters say mouse 
   * Plane: regions.atlas_plane coronal, sagittal or auto (default: both are tried, and the plane that
     fits all sections best together is used for every section: one study is cut one way). Sagittal slices are searched over one
     hemisphere, plain and mirrored (a section can be mounted facing either way).
-  * Where in the brain: by default the whole brain is searched (coarse every 0.5 mm with four
-    starting rotations, then every 0.1 mm around the best slice), so no position has to be given.
-  * Guide image: the strongest white-matter lipid (a sulfatide, else HexCer), else the NMF
-    component with the most spatial structure. Mutual information is the fit metric, so
-    whether white matter is bright or dark does not matter.
+  * Where in the brain: give the bregma range when it is known (regions.ap_search_bregma_mm, e.g.
+    [-1.3, -2.5]); otherwise the whole brain is searched (coarse every 0.5 mm with four starting rotations,
+    then every 0.1 mm around the best slice). Without a range, the level that fits all sections best together
+    is the study's level: sections that fitted far from it are fitted again near it, and if a level
+    >= regions.ap_ambiguity_mm away fits almost as well (front/back look alike), the run warns and asks for
+    the bregma range (summary.json ap_choice; registration.csv level_check).
+  * Guide image (regions.guide): auto = the strongest white-matter lipid (a sulfatide, else HexCer), else
+    the NMF component with the most spatial structure; neutral = a white-matter lipid that varies least
+    between sections (no labels used: for conditions that change sulfatides, e.g. CLN3); or a lipid name /
+    m/z. Mutual information is the fit metric, so whether white matter is bright or dark does not matter.
   * Registered once per section: modes acquired on the same pixel grid reuse the fit of the
     mode with the best guide lipid.
   * Sections whose fit overlaps the tissue with Dice < regions.min_dice keep only whole-section
@@ -85,8 +90,62 @@ def load_atlas(run, log):
     return register.load_atlas(ctx, log)
 
 
-def guide_for(a, ann, px, log):
-    """(per-pixel values, name, score): score 2 sulfatide, 1 HexCer, 0 NMF component."""
+def _peak_values(a, pid):
+    return np.asarray(a[:, pid].X).ravel()
+
+
+def guide_for(a, ann, px, log, choice="auto"):
+    """(per-pixel values, name, score). choice (regions.guide):
+    auto     the brightest sulfatide (score 2), else HexCer (1), else the NMF component with the most spatial
+             structure (0);
+    neutral  a white-matter lipid that differs little between sections (no group labels used): among the
+             brightest quarter of the annotated peaks, those whose pixel image correlates with the sulfatide (or
+             HexCer) image at r >= 0.5, the one whose per-section mean varies least from section to section. A
+             lipid that changes with the condition (sulfatides in CLN3 knockout brain) makes the sections of one
+             group fit worse; this avoids it. Falls back to auto if none qualifies;
+    a name   a lipid label (e.g. "PC 36:1 [M+K]+") or an m/z (e.g. 848.556): that peak."""
+    choice = str(choice or "auto").strip()
+    usable = ann[~ann["is_isotope"] & ann.index.isin(a.var_names)]
+    if choice not in ("auto", "neutral"):
+        try:
+            mz = float(choice)
+            pid = (usable["mz"].astype(float) - mz).abs().idxmin()
+        except ValueError:
+            hit = usable[usable["label"].astype(str).str.contains(choice, regex=False)]
+            pid = hit["median_height"].astype(float).idxmax() if len(hit) else None
+        if pid is not None:
+            return _peak_values(a, pid), f"{ann.loc[pid, 'label']} (chosen guide)", 3
+        log.warning(f"regions.guide '{choice}' matches no peak: using the automatic guide")
+    if choice == "neutral":
+        ref = None
+        for cls in ("SHexCer", "HexCer"):
+            c = usable[usable["lipid_class"] == cls]
+            if len(c):
+                ref = c["median_height"].astype(float).idxmax()
+                break
+        named = usable[usable["lipid_class"].astype(str) != ""]
+        if ref is not None and len(named) > 4:
+            top = named[named["median_height"].astype(float) >= named["median_height"].astype(float).quantile(0.75)]
+            r = _peak_values(a, ref)
+            sid = a.obs["sample_id"].to_numpy()
+            best = None
+            for pid in top.index:
+                if pid == ref:
+                    continue
+                v = _peak_values(a, pid)
+                cor = float(np.corrcoef(np.log1p(v), np.log1p(r))[0, 1])
+                if not np.isfinite(cor) or cor < 0.5:
+                    continue
+                means = pd.Series(v).groupby(sid).mean()
+                spread = float(np.log2(means.clip(lower=1e-12)).std())
+                if best is None or spread < best[0]:
+                    best = (spread, pid, cor)
+            if best is not None:
+                spread, pid, cor = best
+                log.info(f"neutral guide: {ann.loc[pid, 'label']} (r = {cor:.2f} with {ann.loc[ref, 'label']}, "
+                         f"section-to-section SD {spread:.2f} log2)")
+                return _peak_values(a, pid), f"{ann.loc[pid, 'label']} (white-matter lipid that varies least between sections)", 2.5
+        log.warning("no neutral guide lipid qualified: using the automatic guide")
     for score, (cls, name) in ((2, ("SHexCer", "sulfatide")), (1, ("HexCer", "HexCer"))):
         cand = ann[(ann["lipid_class"] == cls) & ~ann["is_isotope"]]
         cand = cand[cand.index.isin(a.var_names)]
@@ -129,7 +188,7 @@ def main():
             a = ad.read_h5ad(run.prev("MS05_normalize", m, "matrix_norm.h5ad"))
             ann = pd.read_csv(run.prev("MS04_annotate", m, "annotations.csv"), index_col=0, keep_default_na=False)
             ann["is_isotope"] = ann["is_isotope"].astype(str) == "True"
-            vals, gname, score = guide_for(a, ann, data[m]["px"], log)
+            vals, gname, score = guide_for(a, ann, data[m]["px"], log, R.get("guide", "auto"))
             data[m].update(a=a, guide=vals, guide_name=gname, score=score)
         order = sorted(modes, key=lambda m: -data[m]["score"])
         px_um_all = design.get("pixel_size_um") or {}
@@ -143,10 +202,10 @@ def main():
             ap_idx = sorted({int(round((b0 - b) * 1000 / atlas.res)) for b in bv})
         rot = list(R.get("try_rotations_deg", [0, 90, 180, 270]))
 
-        def fit(img, tissue, px_um, pl):
+        def fit(img, tissue, px_um, pl, levels=None):
             return register.search_and_register(np.nan_to_num(img), tissue, atlas, rot, px_um,
                                                 float(R.get("bspline_grid_mm", 1.0)), int(R.get("bspline_iterations", 100)),
-                                                log, ap_indices=ap_idx, coarse_mm=float(R.get("ap_coarse_mm", 0.5)),
+                                                log, ap_indices=levels or ap_idx, coarse_mm=float(R.get("ap_coarse_mm", 0.5)),
                                                 fine_mm=float(R.get("ap_step_mm", 0.1)), plane=pl)
         todo, seen = [], {}
         for m in order:
@@ -183,6 +242,55 @@ def main():
                     t["r"] = fit(t["img"], np.isfinite(t["img"]), t["px_um"], chosen)
             summary["plane_choice"] = {"chosen": chosen, "fit_sum": {k: round(v, 3) for k, v in score.items()},
                                        "sections_alone": each}
+        # Front and back: coronal outlines a few mm in front of and behind the middle of the brain look alike, and
+        # a section can fit both well. The sections of one study come from about the same level, so (when no
+        # bregma range was given) the level that fits all sections best together is the study's level, a section
+        # that fitted far from it is fitted again near it, and when another level >= regions.ap_ambiguity_mm away
+        # fits almost as well, the run says so and asks for the bregma range (regions.ap_search_bregma_mm).
+        ap_note = {}
+        chosen_plane = summary.get("plane_choice", {}).get("chosen") or plane
+        if ap_idx is None and chosen_plane == "coronal" and len(todo) > 1:
+            per = []
+            for t in todo:
+                d = {}
+                for c in t["r"].get("coarse_tried") or []:
+                    if c.get("plane") == "coronal":
+                        d[c["index"]] = max(d.get(c["index"], -1.0), float(c["ncc"]))
+                if d:
+                    per.append(d)
+            common = sorted(set.intersection(*[set(d) for d in per])) if per else []
+            if common:
+                tot = {i: sum(d[i] for d in per) for i in common}
+                best = max(tot, key=tot.get)
+                far = int(round(float(R.get("ap_ambiguity_mm", 2.0)) * 1000 / atlas.res))
+                alts = {i: v for i, v in tot.items() if abs(i - best) >= far}
+                alt = max(alts, key=alts.get) if alts else None
+                margin = (tot[best] - tot[alt]) / abs(tot[best]) if alt is not None and tot[best] else None
+                ambiguous = margin is not None and margin < float(R.get("ap_ambiguity_margin", 0.05))
+                win = int(round(float(R.get("ap_consensus_mm", 1.0)) * 1000 / atlas.res))
+                fstep = max(1, int(round(float(R.get("ap_step_mm", 0.1)) * 1000 / atlas.res)))
+                lo_, hi_ = register.plane_range(atlas, "coronal")
+                window = sorted({int(np.clip(i, lo_, hi_)) for i in range(best - win, best + win + 1, fstep)})
+                refit = []
+                for t in todo:
+                    r = t["r"]
+                    if r.get("ok") and r.get("plane") == "coronal" and abs(r["index"] - best) > win:
+                        log.info(f"[{t['m']}] {t['sid']}: fitted at bregma {atlas.position_mm('coronal', r['index'], b0):+.2f} mm, "
+                                 f"far from the study's level ({atlas.position_mm('coronal', best, b0):+.2f} mm): fitted again near it")
+                        t["r"] = fit(t["img"], np.isfinite(t["img"]), t["px_um"], "coronal", levels=window)
+                        refit.append(t["sid"])
+                summary["ap_choice"] = {
+                    "study_level_bregma_mm": round(atlas.position_mm("coronal", best, b0), 2),
+                    "next_best_far_level_bregma_mm": round(atlas.position_mm("coronal", alt, b0), 2) if alt is not None else None,
+                    "fit_margin": round(margin, 3) if margin is not None else None, "ambiguous": bool(ambiguous),
+                    "refit_sections": refit}
+                if ambiguous:
+                    msg = (f"front/back ambiguous: the sections fit about as well at bregma {atlas.position_mm('coronal', best, b0):+.2f} mm "
+                           f"as at {atlas.position_mm('coronal', alt, b0):+.2f} mm (fit margin {margin:.1%}). The atlas regions may be from "
+                           "the wrong level: give the bregma range (regions.ap_search_bregma_mm, e.g. [-1.3, -2.5]) and run MS07 again.")
+                    log.warning(msg)
+                    summary["warnings"] = summary.get("warnings", []) + [msg]
+                ap_note = {sid: "fitted again near the study's level" for sid in refit}
         rows = []
         for t in todo:
             m, sid, sel, xy, img, px_um, r = t["m"], t["sid"], t["sel"], t["xy"], t["img"], t["px_um"], t["r"]
@@ -196,7 +304,9 @@ def main():
                          "ap_bregma_mm": round(pos, 2) if pl == "coronal" else np.nan,
                          "ml_lateral_mm": round(pos, 2) if pl == "sagittal" else np.nan,
                          "mirrored": bool(r.get("flip")), "rotation": r.get("rotation"),
-                         "bspline": r.get("bspline_used"), "scale_section_vs_atlas": r.get("scale_section_vs_atlas")})
+                         "bspline": r.get("bspline_used"), "scale_section_vs_atlas": r.get("scale_section_vs_atlas"),
+                         "level_check": ap_note.get(sid, "front/back ambiguous" if summary.get("ap_choice", {}).get("ambiguous") else
+                                                    ("bregma range given" if ap_idx else ""))})
             log.info(f"[{m}] {sid}: {where}{', mirrored' if r.get('flip') else ''}, rotation {r.get('rotation')}, "
                      f"Dice {r.get('dice', float('nan')):.2f}"
                      + ("" if ok else " (below regions.min_dice: atlas regions not used for this section)"))
