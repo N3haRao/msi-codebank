@@ -152,6 +152,18 @@ def test_mouse_brain_runs_the_atlas_by_itself(tmp_path):
     wm = P[(P["region"] == "white_matter") & (P["annotation"] == "SHexCer 42:2;O2")]
     assert wm["log2fc"].iloc[0] < -0.4                               # planted x0.55 in white matter only
     assert "Allen Mouse Brain" in (rd / "MS10_report/methods.md").read_text()
+    # the study-wide level check: the level found together is the planted one, and not called ambiguous
+    ap = json.loads((rd / "MS07_regions/summary.json").read_text())["ap_choice"]
+    assert -2.3 <= ap["study_level_bregma_mm"] <= -1.3 and not ap["ambiguous"], ap
+    assert "level_check" in reg.columns
+    # again with the neutral guide and a known bregma range (what a scientist would give for these sections)
+    r = run(["scripts/run_msi.py", "--resume", str(rd), "--steps", "MS07_regions",
+             "--set", "regions.guide=neutral", "--set", "regions.ap_search_bregma_mm=[-1.3, -2.5]"])
+    assert r.returncode == 0, r.stdout[-3000:]
+    reg2 = pd.read_csv(rd / "MS07_regions/negative/registration.csv")
+    assert reg2["ok"].all() and reg2["ap_bregma_mm"].between(-2.5, -1.3).all()
+    assert (reg2["level_check"] == "bregma range given").all()
+    assert reg2["guide"].str.contains("chosen guide|varies least|sulfatide|HexCer", regex=True).all()
 
 
 def test_sagittal_mouse_brain_is_found_by_itself(tmp_path):
@@ -194,3 +206,39 @@ def test_sprayed_internal_standards_are_set_aside(tmp_path):
         assert (abs(kept["mz"] - mz) > 0.01).all()          # not among the analysed peaks
     ann = pd.read_csv(rd / "MS04_annotate/negative/annotations.csv", keep_default_na=False)
     assert "Cer 42:2;O2" in set(ann["annotation"])           # tissue lipids still named
+
+
+def test_pairs_across_slides_and_sex_strata(tmp_path, synth_paired):
+    """A pair column pairs sections across slides (by position); with sex in the sheet every test is also run within
+    each sex (exploratory files); lipid modes also name curated metabolites."""
+    import shutil
+
+    import yaml
+    d = tmp_path / "data"
+    shutil.copytree(synth_paired, d)
+    sh = pd.read_csv(d / "sample_sheet.csv", dtype=str)
+    ctl = sh[sh["group"] == "control"].reset_index(drop=True)
+    cas = sh[sh["group"] == "case"].reset_index(drop=True)
+    # control of slide k with the case of slide k+1 (wrapping round): every pair crosses slides
+    sh["pair"] = ""
+    for k in range(len(ctl)):
+        sh.loc[sh["sample_id"] == ctl.loc[k, "sample_id"], "pair"] = f"P{k}"
+        sh.loc[sh["sample_id"] == cas.loc[(k + 1) % len(cas), "sample_id"], "pair"] = f"P{k}"
+    # sexes must keep whole pairs together for the strata: pairs P0..P(n/2-1) female
+    fem = {f"P{k}" for k in range(len(ctl) // 2)}
+    sh["sex"] = ["F" if p in fem else "M" for p in sh["pair"]]
+    sh.to_csv(d / "sample_sheet.csv", index=False)
+    p = yaml.safe_load((d / "params.yaml").read_text())
+    p.setdefault("differential", {})["min_replicates"] = 2
+    (d / "params.yaml").write_text(yaml.safe_dump(p))
+    r = run(["scripts/run_msi.py", "--config", str(d / "params.yaml"), "--outdir", str(tmp_path / "runs")])
+    assert r.returncode == 0, r.stdout[-3000:]
+    rd = next((tmp_path / "runs").iterdir())
+    design = json.loads((rd / "MS01_validate_inputs/design.json").read_text())
+    assert design["pair_by"] == "pair" and design["paired"] and len(design["pairs"]) == len(ctl)
+    S = pd.read_csv(rd / "MS08_differential/negative/results_peaks_by_sex.csv")
+    assert set(S["sex"]) == {"F", "M"} and {"q", "log2fc", "region"} <= set(S.columns)
+    C = pd.read_csv(rd / "MS08_differential/negative/results_classes_by_sex.csv")
+    assert set(C["sex"]) == {"F", "M"}
+    summ = json.loads((rd / "MS08_differential/summary.json").read_text())
+    assert summ["negative"]["stratified_by"] == "sex" and set(summ["negative"]["significant_peaks_whole_by_stratum"]) == {"F", "M"}
