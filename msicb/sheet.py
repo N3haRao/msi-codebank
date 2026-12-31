@@ -9,6 +9,9 @@ Optional columns
   section            1..n: which section of a shared file this is, counted along the split axis
                      (top to bottom, or left to right). Needed when a file holds several sections.
   slide              the glass slide; sections on one slide can be compared as pairs
+  pair               optional: which sections form a pair (one of each group), e.g. across slides by
+                     position; used before slide when every pair is complete
+  sex                optional: the tests are repeated within each sex (exploratory, results_*_by_sex.csv)
   animal / donor     set design.replicate_column to it when an animal has several sections
   sex, batch, age, … anything else; kept and shown, not used in the model
 
@@ -109,7 +112,12 @@ def design(df: pd.DataFrame, D: dict) -> dict:
     pair_by = D.get("pair_by", "auto")
     pairs = None
     if pair_by == "auto":
-        pair_by = "slide" if "slide" in df.columns and _complete_pairs(sub, "slide", gc, control, case, unit) else "none"
+        if "pair" in df.columns and _complete_pairs(sub, "pair", gc, control, case, unit):
+            pair_by = "pair"          # pairs given in the sheet (e.g. across slides, by position)
+            notes.append("The sheet's pair column pairs each section of one group with one of the other, so groups are "
+                         "compared within those pairs (paired test).")
+        else:
+            pair_by = "slide" if "slide" in df.columns and _complete_pairs(sub, "slide", gc, control, case, unit) else "none"
         if pair_by == "slide":
             notes.append("Every slide carries one section of each group, so groups are compared within slides "
                          "(paired test): differences between slides cancel out.")
